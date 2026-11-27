@@ -53,6 +53,8 @@ describe('Billing on a Branch Node', () => {
     await goOnline();
     for (const u of ['recep', 'cashier', 'manager']) t[u] = await nodeLogin(node, lab.slug, u, 'staff-password-1');
     t.owner = await nodeLogin(node, lab.slug);
+    // BIL-010: cash is taken into an open shift (the shift rules have their own suite).
+    for (const u of ['recep', 'cashier']) await n().post('/api/v1/shifts').set(as(u)).send({ opening_float_minor: 0 }).expect(201);
   }, 90_000);
 
   afterAll(async () => {

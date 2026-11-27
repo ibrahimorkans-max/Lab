@@ -37,12 +37,15 @@ function priceOf(c: Catalog, kind: string, code: string, branch: string | null):
 
 /** UI-005: tests, priority, clinical facts; prices and containers shown before saving. */
 export default function NewOrder() {
-  const patientId = useSearchParams().get('patient') ?? '';
+  const params = useSearchParams();
+  const patientId = params.get('patient') ?? '';
+  /** Coming from a booked appointment (APT-001): its tests are preselected, and the visit is completed with this order. */
+  const appointmentId = params.get('appointment');
   const router = useRouter();
   const { me } = useSession();
   const patient = useLoad(() => api<{ id: string; mrn: string; given_name: string; family_name: string | null; sex: string; birth_date: string | null }>(`/patients/${patientId}`), [patientId]);
   const catalog = useLoad(() => api<Catalog>('/catalog'), []);
-  const [selected, setSelected] = useState<string[]>([]);
+  const [selected, setSelected] = useState<string[]>(() => (params.get('tests') ?? '').split(',').map((t) => t.trim()).filter(Boolean));
   const [filter, setFilter] = useState('');
   const [priority, setPriority] = useState<'routine' | 'urgent' | 'stat'>('routine');
   const [doctor, setDoctor] = useState('');
@@ -107,6 +110,7 @@ export default function NewOrder() {
       }
     });
     if (order) {
+      if (appointmentId) await api(`/appointments/${appointmentId}/complete`, { body: { order_id: order.id } }).catch(() => undefined);
       const warn = order.warnings.map((w) => w.message).join(' ');
       router.push(`/orders/view/?id=${order.id}${warn ? `&notice=${encodeURIComponent(warn)}` : ''}`);
     }

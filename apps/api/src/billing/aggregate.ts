@@ -25,14 +25,14 @@ export const INVOICE: OwnedSpec = {
       parentKey: 'invoice_id',
       key: ['id'],
       columns: ['id', 'tenant_id', 'branch_id', 'invoice_id', 'idempotency_key', 'receipt_no', 'method', 'amount_minor', 'currency', 'reference',
-        'received_by', 'received_at', 'issued_offline'],
+        'received_by', 'received_at', 'issued_offline', 'shift_id'],
     },
     {
       table: 'refund',
       parentKey: 'invoice_id',
       key: ['id'],
       columns: ['id', 'tenant_id', 'branch_id', 'invoice_id', 'payment_id', 'idempotency_key', 'refund_no', 'amount_minor', 'reason', 'approved_by',
-        'refunded_at', 'issued_offline'],
+        'refunded_at', 'issued_offline', 'shift_id'],
     },
     {
       table: 'credit_note',
@@ -73,3 +73,52 @@ export async function moneyInvariantError(tx: Tx, invoiceId: string): Promise<st
   if (r.over_refunded) return 'A payment was refunded for more than its amount';
   return null;
 }
+
+/**
+ * BIL-010/011: a cashier's drawer. Payments point at the shift they were taken in;
+ * the shift itself only changes when it is closed. After that it is locked and
+ * corrected by appended adjustments.
+ */
+export const CASH_SHIFT: OwnedSpec = {
+  aggregate: 'cash_shift',
+  root: {
+    table: 'cash_shift',
+    columns: ['id', 'tenant_id', 'branch_id', 'shift_no', 'cashier_id', 'kind', 'currency', 'opening_float_minor', 'opened_at', 'status', 'closed_at',
+      'closed_by', 'counted_minor', 'expected_minor', 'breakdown', 'note', 'version', 'origin_node_id', 'created_at', 'updated_at'],
+    json: ['breakdown'],
+  },
+  append: [{
+    table: 'shift_adjustment',
+    parentKey: 'shift_id',
+    key: ['id'],
+    columns: ['id', 'tenant_id', 'branch_id', 'shift_id', 'amount_minor', 'reason', 'created_by', 'created_at'],
+  }],
+  validate: (prev, next) => {
+    if (prev?.status !== 'closed') return null;
+    const frozen = ['status', 'closed_at', 'counted_minor', 'expected_minor', 'opening_float_minor', 'cashier_id'];
+    // Stored rows hold Dates and the event holds ISO strings: compare instants, not text.
+    const same = (a: unknown, b: unknown) => {
+      if (a === null || a === undefined || b === null || b === undefined) return (a ?? null) === (b ?? null);
+      const [ta, tb] = [a, b].map((v) => (v instanceof Date ? v.getTime() : typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(v) ? Date.parse(v) : NaN));
+      return !Number.isNaN(ta) && !Number.isNaN(tb) ? ta === tb : String(a) === String(b);
+    };
+    const changed = frozen.filter((k) => !same(prev[k], next[k]));
+    return changed.length ? `A closed shift is locked (${changed.join(', ')} changed)` : null;
+  },
+};
+
+/** BIL-015 */
+export const EXPENSE: OwnedSpec = {
+  aggregate: 'expense',
+  root: {
+    table: 'expense',
+    columns: ['id', 'tenant_id', 'branch_id', 'expense_no', 'category', 'description', 'amount_minor', 'currency', 'payee', 'paid_from', 'shift_id',
+      'spent_on', 'attachment_name', 'attachment_type', 'attachment', 'status', 'void_reason', 'version', 'origin_node_id', 'created_by', 'created_at', 'updated_at'],
+    bytea: ['attachment'],
+  },
+  validate: (prev, next) => {
+    if (prev?.status === 'void' && next.status !== 'void') return 'A void expense cannot be restored';
+    if (prev && Number(prev.amount_minor) !== Number(next.amount_minor)) return 'An expense amount never changes; void it and record a new one';
+    return null;
+  },
+};

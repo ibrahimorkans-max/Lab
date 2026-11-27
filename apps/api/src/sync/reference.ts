@@ -44,6 +44,13 @@ const REF_TABLES: Record<string, RefTable> = {
     json: ['doc'],
     immutable: true,
   },
+  // INV-001: one item master for the tenant; each branch keeps its own stock.
+  inv_item: {
+    table: 'inv_item',
+    columns: ['id', 'tenant_id', 'code', 'name', 'kind', 'unit', 'pack_size', 'default_min', 'default_reorder', 'levels', 'consumption', 'status',
+      'version', 'created_at', 'created_by'],
+    json: ['levels', 'consumption'],
+  },
 };
 
 export type ReferenceAggregate = keyof typeof REF_TABLES | 'user_roles';
@@ -87,6 +94,7 @@ export class ReferenceService {
     for (const id of users) await this.publish(tx, tenantId, 'app_user', id);
     for (const id of users) await this.publish(tx, tenantId, 'user_roles', id);
     for (const id of await ids('select id from catalog_version order by number')) await this.publish(tx, tenantId, 'catalog_version', id);
+    for (const id of await ids('select id from inv_item order by created_at')) await this.publish(tx, tenantId, 'inv_item', id);
   }
 }
 

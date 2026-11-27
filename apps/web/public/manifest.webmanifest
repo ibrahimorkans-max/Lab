@@ -1,0 +1,14 @@
+{
+  "name": "LIMS home visits",
+  "short_name": "Home visits",
+  "description": "The phlebotomist's run sheet for home collections. Works offline.",
+  "start_url": "/field/",
+  "scope": "/field/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f4f6f9",
+  "theme_color": "#1f4e8c",
+  "icons": [
+    { "src": "/field-icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

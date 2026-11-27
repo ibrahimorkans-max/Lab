@@ -85,6 +85,8 @@ describe('Offline acceptance scenarios across two branches', () => {
     expect(report).toMatchObject({ status: 'final', issued_offline: true });
 
     const inv = (await k().get(`/api/v1/orders/${o.id}/invoice`).set(as('recep')).expect(200)).body;
+    // BIL-010: the cashier's drawer is opened offline too.
+    await k().post('/api/v1/shifts').set(as('recep')).send({ opening_float_minor: 5000 }).expect(201);
     const payment = (await k().post(`/api/v1/invoices/${inv.id}/payments`).set(as('recep')).set('Idempotency-Key', randomUUID())
       .send({ method: 'cash', amount_minor: inv.total_minor }).expect(201)).body;
     expect(payment).toMatchObject({ issued_offline: true, balance_after_minor: 0 });

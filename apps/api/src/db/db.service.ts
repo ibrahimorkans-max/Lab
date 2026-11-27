@@ -1,6 +1,10 @@
 import { Inject, Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
-import { Pool, PoolClient } from 'pg';
+import { Pool, PoolClient, types } from 'pg';
 import { APP_CONFIG, AppConfig } from '../config/config';
+
+// A calendar date has no time zone: keep it as 'YYYY-MM-DD' instead of a local-midnight
+// Date, which would turn into the previous day in UTC east of Greenwich when it travels.
+types.setTypeParser(1082, (v: string) => v);
 
 export type Tx = PoolClient;
 

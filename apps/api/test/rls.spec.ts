@@ -44,6 +44,8 @@ describe('Row-level security (database layer)', () => {
     'result', 'result_version', 'critical_result', 'report', 'report_version',
     'invoice', 'invoice_line', 'payment', 'refund', 'credit_note',
     'agent', 'analyzer', 'instrument_message', 'printer', 'print_job',
+    'cash_shift', 'shift_adjustment', 'expense', 'inv_item', 'stock_lot', 'stock_movement', 'purchase_order', 'purchase_order_line', 'goods_receipt',
+    'appointment_schedule', 'appointment', 'appointment_event',
   ];
 
   it.each(syncTables)('%s: no rows are visible without a tenant context', async (t) => {

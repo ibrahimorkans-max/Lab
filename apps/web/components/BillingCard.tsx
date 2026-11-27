@@ -179,7 +179,7 @@ function PayDialog({ invoice, onClose, onPaid }: { invoice: Invoice; onClose: ()
     <Dialog title={`Take payment · balance ${money(invoice.balance_minor, invoice.currency)}`} onClose={onClose}>
       <form onSubmit={submit}>
         <div className="body">
-          <Alert>{error}</Alert>
+          <Alert>{error}{error?.includes('cash shift') && <> <a href="/cash/" target="_blank" rel="noreferrer">Open the cash drawer</a></>}</Alert>
           <div className="form-grid">
             <label className="field">
               Method
@@ -233,7 +233,7 @@ function RefundDialog({ payment, currency, onClose, onDone }: { payment: Payment
     <Dialog title={`Refund from ${payment.receipt_no}`} onClose={onClose}>
       <form onSubmit={submit}>
         <div className="body">
-          <Alert>{error}</Alert>
+          <Alert>{error}{error?.includes('cash shift') && <> <a href="/cash/" target="_blank" rel="noreferrer">Open the cash drawer</a></>}</Alert>
           <div className="form-grid">
             <label className="field">Amount ({currency})<input inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} required autoFocus /><span className="hint">At most {money(left, currency)}</span></label>
             <label className="field wide">Reason<input value={reason} onChange={(e) => setReason(e.target.value)} required minLength={3} /></label>

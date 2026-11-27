@@ -240,3 +240,51 @@ table.entry tr.locked input { background: var(--surface-2); }
   .print-area.receipt hr { border: 0; border-top: 1px dashed #000; margin: 4px 0; }
   .print-area.receipt .row { display: flex; justify-content: space-between; gap: 8px; }
 }
+
+/* ---------- field app (phlebotomist's phone, APT-003) ---------- */
+.field { max-width: 560px; margin: 0 auto; padding: 12px 14px 40px; }
+.field-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 4px 0 12px; position: sticky; top: 0; background: var(--bg); z-index: 2; }
+.field-head > div { display: flex; flex-direction: column; min-width: 0; }
+.field-head strong { font-size: 16px; }
+.field-head span { color: var(--text-3); font-size: 12.5px; }
+.field-head .conn { cursor: pointer; }
+.field-empty { text-align: center; color: var(--text-3); padding: 40px 0 20px; }
+.visit-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.visit-row { width: 100%; display: grid; grid-template-columns: 52px 1fr auto; gap: 10px; align-items: center; text-align: left; padding: 12px; border-radius: 10px; white-space: normal; }
+.visit-row .when { font-weight: 700; font-variant-numeric: tabular-nums; }
+.visit-row .who { display: flex; flex-direction: column; min-width: 0; }
+.visit-row .who small, .visit-row .state small { color: var(--text-3); font-weight: 400; }
+.visit-row .state { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.visit-row em { font-style: normal; }
+.visit-row.s-completed, .visit-row.s-failed, .visit-row.s-cancelled { opacity: 0.75; }
+.field-controls { display: grid; gap: 10px; margin-top: 20px; }
+.field-login { margin-top: 10vh; display: grid; gap: 12px; }
+.visit { display: grid; gap: 12px; }
+.visit > .ghost { justify-self: start; }
+.visit .card { margin: 0; }
+.visit .card p { margin: 0 0 8px; }
+.tubes { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.tubes li { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.tubes li > span { display: flex; flex-direction: column; }
+.tubes small { color: var(--text-3); }
+.tubes em { font-style: normal; }
+.btn-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.btn-row.stack { flex-direction: column; align-items: stretch; }
+button.block { width: 100%; justify-content: center; padding: 12px; font-size: 15px; }
+.field button:not(.small):not(.conn), .field .btn { min-height: 44px; }
+.warn-text { color: var(--warn); font-weight: 600; }
+table.data.compact td { padding: 5px 0; border-bottom: 1px dashed var(--border); }
+table.data.compact tr:last-child td { border-bottom: 0; }
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 14px; overflow-x: auto; }
+.tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--text-2); padding: 8px 12px; }
+.tabs button.active { color: var(--primary); border-bottom-color: var(--primary); }
+button.linkish { border: 0; background: transparent; padding: 0; color: var(--text); font-weight: 600; }
+button.linkish:hover:not(:disabled) { background: transparent; color: var(--primary); }
+table.data tr.sub td { background: var(--surface-2); }
+.slots { display: flex; flex-wrap: wrap; gap: 6px; }
+.slots button { flex-direction: column; gap: 0; min-width: 72px; }
+.slots button small { font-weight: 400; font-size: 11px; opacity: 0.8; }
+.pick-list { display: grid; gap: 4px; margin-top: 4px; }
+.pick-list button { justify-content: flex-start; font-weight: 500; }
+.day-check { display: inline-flex; align-items: center; gap: 2px; margin-right: 6px; font-size: 12px; font-weight: 400; }
+a.btn.small { padding: 4px 9px; font-size: 12.5px; }

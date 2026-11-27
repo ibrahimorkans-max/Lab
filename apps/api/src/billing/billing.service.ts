@@ -8,6 +8,7 @@ import { ChangeLogService } from '../sync/change-log.service';
 import { emitOwned } from '../sync/owned';
 import { SyncWorkerService } from '../sync/sync-worker.service';
 import { INVOICE } from './aggregate';
+import { openShiftOf, openShiftTx } from './shifts.service';
 
 export type PaymentMethod = 'cash' | 'card' | 'bank_transfer' | 'wallet';
 export const PAYMENT_METHODS: PaymentMethod[] = ['cash', 'card', 'bank_transfer', 'wallet'];
@@ -92,6 +93,46 @@ export class BillingService {
     await emitOwned(tx, this.changes, INVOICE, inv.id, 'invoice.updated', { baseVersion: inv.version, transition: { action: 'add_lines' } });
   }
 
+  /** Credits the lines that are not tests (e.g. a home-collection charge) when the visit is called off. */
+  async creditCharges(tx: Tx, actor: { tenantId: string; userId: string }, orderId: string, reason: string): Promise<void> {
+    const inv = await this.lockByOrder(tx, orderId);
+    const lines = (await tx.query(
+      `select l.line_total_minor::bigint as amount from invoice_line l where l.invoice_id = $1 and l.order_item_id is null`, [inv.id],
+    )).rows;
+    const charges = lines.reduce((s, l) => s + Number(l.amount), 0);
+    const credited = Number((await tx.query('select coalesce(sum(amount_minor), 0)::bigint as c from credit_note where invoice_id = $1', [inv.id])).rows[0].c);
+    const already = Number((await tx.query('select coalesce(sum(amount_minor), 0)::bigint as c from credit_note where invoice_id = $1 and order_item_id is null', [inv.id])).rows[0].c);
+    const amount = Math.min(charges - already, Number(inv.total_minor) - credited);
+    if (amount <= 0) return;
+    const id = newId();
+    const now = new Date();
+    const branchCode = await this.branchCode(tx, inv.branch_id);
+    await tx.query(
+      `insert into credit_note (id, tenant_id, branch_id, invoice_id, credit_no, order_item_id, amount_minor, reason, created_by, created_at)
+       values ($1,$2,$3,$4,$5,null,$6,$7,$8,$9)`,
+      [id, actor.tenantId, inv.branch_id, inv.id, formatDocNo(branchCode, 'CN', now, await nextNumber(tx, actor.tenantId, docScope('CN', branchCode, now))),
+        amount, reason, actor.userId, now.toISOString()],
+    );
+    await tx.query('update invoice set version = version + 1, updated_at = now() where id = $1', [inv.id]);
+    await emitOwned(tx, this.changes, INVOICE, inv.id, 'invoice.updated', { baseVersion: inv.version, append: { credit_note: [{ id }] }, transition: { action: 'credit' } });
+  }
+
+  /** A charge that is not a test, e.g. home collection (APT-002). */
+  async addCharge(tx: Tx, tenantId: string, orderId: string, description: string, amountMinor: number): Promise<void> {
+    const inv = await this.lockByOrder(tx, orderId);
+    const start = (await tx.query('select count(*)::int as n from invoice_line where invoice_id = $1', [inv.id])).rows[0].n;
+    await tx.query(
+      `insert into invoice_line (id, tenant_id, invoice_id, order_item_id, description, qty, unit_minor, discount_minor, tax_minor, line_total_minor, sort)
+       values ($1,$2,$3,null,$4,1,$5,0,0,$5,$6)`,
+      [newId(), tenantId, inv.id, description, amountMinor, start],
+    );
+    await tx.query(
+      'update invoice set subtotal_minor = subtotal_minor + $2, total_minor = total_minor + $2, version = version + 1, updated_at = now() where id = $1',
+      [inv.id, amountMinor],
+    );
+    await emitOwned(tx, this.changes, INVOICE, inv.id, 'invoice.updated', { baseVersion: inv.version, transition: { action: 'add_charge' } });
+  }
+
   /**
    * BIL-009: a cancelled test is credited, never deleted from the invoice. The
    * credit is the line's share after the invoice discount, so credits can never
@@ -127,12 +168,24 @@ export class BillingService {
    * this transaction, so a rolled-back payment never burns a number.
    */
   pay(tenantId: string, userId: string, invoiceId: string, p: { method: PaymentMethod; amount_minor: number; reference?: string }, idempotencyKey: string) {
+    return this.db.tx(tenantId, (tx) => this.payTx(tx, tenantId, userId, invoiceId, p, idempotencyKey));
+  }
+
+  /**
+   * The payment inside a caller's transaction. Cash goes into the receiver's open
+   * shift (BIL-010). A phlebotomist's field cash opens a field shift on its own,
+   * and keeps the time it was taken (APT-003).
+   */
+  async payTx(
+    tx: Tx, tenantId: string, userId: string, invoiceId: string, p: { method: PaymentMethod; amount_minor: number; reference?: string }, idempotencyKey: string,
+    opts: { receivedAt?: Date; field?: boolean } = {},
+  ) {
     if (!idempotencyKey || idempotencyKey.length < 8 || idempotencyKey.length > 100) {
       throw new BadRequestException({ code: 'idempotency_key_required', message: 'Send an Idempotency-Key header with every payment' });
     }
     if (!PAYMENT_METHODS.includes(p.method)) throw new BadRequestException({ code: 'invalid_method', message: `Method must be one of ${PAYMENT_METHODS.join(', ')}` });
     if (!Number.isSafeInteger(p.amount_minor) || p.amount_minor <= 0) throw new BadRequestException({ code: 'invalid_amount', message: 'Amount must be a positive whole number of minor units' });
-    return this.db.tx(tenantId, async (tx) => {
+    {
       const inv = await this.lock(tx, invoiceId);
       const repeat = await tx.query('select id from payment where idempotency_key = $1', [idempotencyKey]);
       if (repeat.rows[0]) return { ...(await this.paymentView(tx, repeat.rows[0].id)), replayed: true };
@@ -143,22 +196,34 @@ export class BillingService {
       }
       const id = newId();
       const now = new Date();
+      const receivedAt = opts.receivedAt ?? now;
+      const offline = opts.field ? true : this.offline;
+      let shift = await openShiftOf(tx, inv.branch_id, userId);
+      if (p.method === 'cash' && !shift) {
+        if (!opts.field) throw new ConflictException({ code: 'shift_required', message: 'Open your cash shift before taking cash' });
+        const shiftId = await openShiftTx(tx, this.changes, this.audit, { tenantId, branchId: inv.branch_id, userId, floatMinor: 0, kind: 'field', at: receivedAt });
+        shift = { id: shiftId, kind: 'field' };
+      }
       const branchCode = await this.branchCode(tx, inv.branch_id);
       const receiptNo = formatDocNo(branchCode, 'R', now, await nextNumber(tx, tenantId, docScope('R', branchCode, now)));
       await tx.query(
-        `insert into payment (id, tenant_id, branch_id, invoice_id, idempotency_key, receipt_no, method, amount_minor, currency, reference, received_by, received_at, issued_offline)
-         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+        `insert into payment (id, tenant_id, branch_id, invoice_id, idempotency_key, receipt_no, method, amount_minor, currency, reference, received_by, received_at,
+           issued_offline, shift_id)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
         [id, tenantId, inv.branch_id, inv.id, idempotencyKey, receiptNo, p.method, p.amount_minor, inv.currency, p.reference?.trim() || null, userId,
-          now.toISOString(), this.offline],
+          receivedAt.toISOString(), offline, shift?.id ?? null],
       );
       await tx.query('update invoice set version = version + 1, updated_at = now() where id = $1', [inv.id]);
       await emitOwned(tx, this.changes, INVOICE, inv.id, 'invoice.updated', { baseVersion: inv.version, append: { payment: [{ id }] }, transition: { action: 'pay' } });
       await this.audit.record(tx, {
         tenantId, userId, branchId: inv.branch_id, action: 'payment.receive', recordType: 'payment', recordId: id,
-        after: { receipt_no: receiptNo, method: p.method, amount_minor: p.amount_minor, offline: this.offline },
+        after: {
+          receipt_no: receiptNo, method: p.method, amount_minor: p.amount_minor, offline, shift_id: shift?.id ?? null,
+          ...(opts.field ? { field_at: receivedAt.toISOString() } : {}),
+        },
       });
       return { ...(await this.paymentView(tx, id)), replayed: false };
-    });
+    }
   }
 
   /** BIL-008: against a payment, never more than is left of it, with a reason. */
@@ -166,7 +231,7 @@ export class BillingService {
     if (!idempotencyKey || idempotencyKey.length < 8) throw new BadRequestException({ code: 'idempotency_key_required', message: 'Send an Idempotency-Key header with every refund' });
     if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0) throw new BadRequestException({ code: 'invalid_amount', message: 'Amount must be a positive whole number of minor units' });
     return this.db.tx(tenantId, async (tx) => {
-      const pay = (await tx.query('select id, invoice_id, amount_minor::bigint as amount from payment where id = $1', [paymentId])).rows[0];
+      const pay = (await tx.query('select id, invoice_id, method, amount_minor::bigint as amount from payment where id = $1', [paymentId])).rows[0];
       if (!pay) throw new NotFoundException();
       const inv = await this.lock(tx, pay.invoice_id);
       const repeat = await tx.query('select id from refund where idempotency_key = $1', [idempotencyKey]);
@@ -175,14 +240,19 @@ export class BillingService {
       if (amountMinor > Number(pay.amount) - already) {
         throw new ConflictException({ code: 'refund_exceeds_payment', message: `At most ${Number(pay.amount) - already} can still be refunded from this payment` });
       }
+      // Cash is handed back from the refunder's own drawer.
+      const shift = await openShiftOf(tx, inv.branch_id, userId);
+      if (pay.method === 'cash' && !shift) throw new ConflictException({ code: 'shift_required', message: 'Open your cash shift before refunding cash' });
       const id = newId();
       const now = new Date();
       const branchCode = await this.branchCode(tx, inv.branch_id);
       await tx.query(
-        `insert into refund (id, tenant_id, branch_id, invoice_id, payment_id, idempotency_key, refund_no, amount_minor, reason, approved_by, refunded_at, issued_offline)
-         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+        `insert into refund (id, tenant_id, branch_id, invoice_id, payment_id, idempotency_key, refund_no, amount_minor, reason, approved_by, refunded_at,
+           issued_offline, shift_id)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
         [id, tenantId, inv.branch_id, inv.id, paymentId, idempotencyKey,
-          formatDocNo(branchCode, 'RF', now, await nextNumber(tx, tenantId, docScope('RF', branchCode, now))), amountMinor, reason, userId, now.toISOString(), this.offline],
+          formatDocNo(branchCode, 'RF', now, await nextNumber(tx, tenantId, docScope('RF', branchCode, now))), amountMinor, reason, userId, now.toISOString(), this.offline,
+          shift?.id ?? null],
       );
       await tx.query('update invoice set version = version + 1, updated_at = now() where id = $1', [inv.id]);
       await emitOwned(tx, this.changes, INVOICE, inv.id, 'invoice.updated', { baseVersion: inv.version, append: { refund: [{ id }] }, transition: { action: 'refund', reason } });

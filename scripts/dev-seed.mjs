@@ -43,10 +43,20 @@ const staff = [
   ['tech', 'Tariq Technician', 'Laboratory Technician'],
   ['tech2', 'Hina Technician', 'Laboratory Technician'],
   ['path', 'Dr. Sara Pathologist', 'Pathologist', 'MBBS, FCPS (Chemical Pathology)'],
+  ['cashier', 'Kamran Cashier', 'Cashier / Accountant'],
+  ['stores', 'Sadia Stores', 'Inventory Manager'],
 ];
 for (const [username, display_name, roleName, qualification] of staff) {
   await call('POST', '/api/v1/users', { username, display_name, qualification, password: STAFF_PASSWORD, roles: [{ role_id: role(roleName), branch_ids: [branchId] }] }, token);
 }
+
+// M5: a few stock items; reagents are used up when their tests are resulted.
+for (const item of [
+  { code: 'GLU-R', name: 'Glucose reagent', kind: 'reagent', unit: 'test', pack_size: 200, default_min: 100, default_reorder: 400, consumption: [{ test_code: 'GLUF', qty: 1 }] },
+  { code: 'TSH-R', name: 'TSH reagent kit', kind: 'reagent', unit: 'test', pack_size: 100, default_min: 50, default_reorder: 200, consumption: [{ test_code: 'TSH', qty: 1 }] },
+  { code: 'EDTA', name: 'EDTA tube (lavender)', kind: 'consumable', unit: 'pcs', pack_size: 100, default_min: 200, default_reorder: 500, consumption: [{ test_code: 'CBC', qty: 1 }, { test_code: 'HBA1C', qty: 1 }] },
+  { code: 'SST', name: 'Serum tube (gold)', kind: 'consumable', unit: 'pcs', pack_size: 100, default_min: 200, default_reorder: 500 },
+]) await call('POST', '/api/v1/inventory/items', item, token);
 
 await call('POST', '/api/v1/auth/reauth', { password: OWNER_PASSWORD }, token);
 const enrolled = await call('POST', '/api/v1/sync/nodes', { branch_id: branchId, name: 'Karachi branch server' }, token);

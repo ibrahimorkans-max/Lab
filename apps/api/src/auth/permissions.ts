@@ -59,7 +59,8 @@ export const ROLE_TEMPLATES: { name: string; description: string; permissions: P
   {
     name: 'Phlebotomist',
     description: 'Sample collection, labeling, tracking',
-    permissions: ['patient:read', 'order:read', 'specimen:read', 'specimen:collect', 'specimen:print', 'appointment:read'],
+    // billing:collect: home-collection visits take payment at the door (APT-003).
+    permissions: ['patient:read', 'order:read', 'specimen:read', 'specimen:collect', 'specimen:print', 'appointment:read', 'billing:collect'],
   },
   {
     name: 'Laboratory Technician',

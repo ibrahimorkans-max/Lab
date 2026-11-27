@@ -50,6 +50,13 @@ export class ResultsService {
     private readonly sync: SyncWorkerService,
   ) {}
 
+  /**
+   * Called in the same transaction each time results of a test are entered or
+   * imported, e.g. inventory consumes the test's reagents (INV-004). Listeners
+   * must be idempotent: a test's results can be saved many times.
+   */
+  readonly onEntered: ((tx: Tx, e: { tenantId: string; branchId: string; orderItemId: string; testCode: string; userId: string | null }) => Promise<void>)[] = [];
+
   /** Department worklist (ORD-010): received specimens whose tests are not yet authorized. */
   worklist(tenantId: string, filter: { department?: string; status?: string }) {
     return this.db.tx(tenantId, async (tx) => {
@@ -140,6 +147,9 @@ export class ResultsService {
         if (r.critical) criticals.push(await this.openCritical(tx, tenantId, ctx, id, r));
       }
       if (ctx.specimenId) await this.specimens.startProcessing(tx, tenantId, userId, ctx.specimenId);
+      for (const listener of this.onEntered) {
+        await listener(tx, { tenantId, branchId: ctx.order.branch_id, orderItemId, testCode: ctx.test.code, userId });
+      }
       await this.audit.record(tx, {
         tenantId, userId, branchId: ctx.order.branch_id, action: source ? 'result.import' : 'result.enter', recordType: 'order_item', recordId: orderItemId,
         after: source ? { values, instrument_message_id: source.messageId } : values,

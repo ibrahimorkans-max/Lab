@@ -22,7 +22,9 @@ const NAV: { group: string; items: NavItem[] }[] = [
     items: [
       { href: '/patients/', label: 'Patients', permission: 'patient:read' },
       { href: '/collect/', label: 'Collection', permission: 'specimen:collect', mode: 'node' },
+      { href: '/appointments/', label: 'Appointments', permission: 'appointment:read', mode: 'node' },
       { href: '/billing/', label: 'Billing', permission: 'billing:read' },
+      { href: '/cash/', label: 'Cash drawer', permission: 'billing:collect', mode: 'node' },
     ],
   },
   {
@@ -37,6 +39,7 @@ const NAV: { group: string; items: NavItem[] }[] = [
   {
     group: 'System',
     items: [
+      { href: '/inventory/', label: 'Inventory', permission: 'inventory:read' },
       { href: '/instruments/', label: 'Instruments', permission: 'result:read', mode: 'node' },
       { href: '/sync/', label: 'Sync Center', permission: '' },
     ],

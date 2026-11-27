@@ -55,9 +55,16 @@ export class OrdersService {
    * container type, with accession numbers from this node's own sequence (works offline).
    */
   create(tenantId: string, userId: string, input: OrderInput, opts: { canApproveDiscount: (branchId: string) => boolean } = { canApproveDiscount: () => false }) {
+    return this.db.tx(tenantId, (tx) => this.createTx(tx, tenantId, userId, input, opts));
+  }
+
+  /** The same, inside a caller's transaction (e.g. a home-collection booking, APT-002). */
+  async createTx(
+    tx: Tx, tenantId: string, userId: string, input: OrderInput, opts: { canApproveDiscount: (branchId: string) => boolean } = { canApproveDiscount: () => false },
+  ) {
     const branchId = this.patients.nodeBranch();
     if (!input.items?.length) throw new BadRequestException({ code: 'no_tests', message: 'Choose at least one test' });
-    return this.db.tx(tenantId, async (tx) => {
+    {
       const patient = await this.patients.read(tx, input.patient_id);
       if (!patient) throw new NotFoundException({ code: 'patient_not_found', message: 'Patient not found' });
       if (patient.merged_into) throw new ConflictException({ code: 'patient_merged', message: 'This patient record was merged into another' });
@@ -96,7 +103,7 @@ export class OrdersService {
         after: { order_no: orderNo, patient_id: patient.id, items: planned.map((p) => p.test.code), priority: input.priority },
       });
       return { ...(await this.view(tx, id)), warnings };
-    });
+    }
   }
 
   /** Add-on tests (ORD-005): reuse a specimen of the same container that is still in the lab, else add a new one. */
@@ -140,7 +147,11 @@ export class OrdersService {
 
   /** ORD-006: needs a reason; impossible once any of the item's results is authorized. */
   cancelItem(tenantId: string, userId: string, orderId: string, itemId: string, reason: string) {
-    return this.db.tx(tenantId, async (tx) => {
+    return this.db.tx(tenantId, (tx) => this.cancelItemTx(tx, tenantId, userId, orderId, itemId, reason));
+  }
+
+  async cancelItemTx(tx: Tx, tenantId: string, userId: string, orderId: string, itemId: string, reason: string) {
+    {
       const order = await this.lockOrder(tx, orderId);
       const item = await tx.query('select cancelled from order_item where id = $1 and order_id = $2', [itemId, orderId]);
       if (!item.rows[0]) throw new NotFoundException();
@@ -159,7 +170,7 @@ export class OrdersService {
       await this.billing.creditForCancelledItem(tx, { tenantId, userId }, orderId, itemId, reason);
       await this.audit.record(tx, { tenantId, userId, branchId: order.branch_id, action: 'order.cancel_item', recordType: 'order_item', recordId: itemId, reason });
       return this.view(tx, orderId);
-    });
+    }
   }
 
   get(tenantId: string, id: string) {

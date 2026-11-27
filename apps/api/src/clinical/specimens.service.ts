@@ -34,11 +34,18 @@ export class SpecimensService {
 
   /** SPC-004: the collector scans the tube; the scan must match the specimen being collected. */
   collect(tenantId: string, userId: string, id: string, scannedAccession: string) {
-    return this.transition(tenantId, userId, id, 'collected', 'collect', async (tx, s) => {
+    return this.db.tx(tenantId, (tx) => this.collectTx(tx, tenantId, userId, id, scannedAccession));
+  }
+
+  /** Inside a caller's transaction; a home collection keeps the time it happened at the patient's home. */
+  async collectTx(tx: Tx, tenantId: string, userId: string, id: string, scannedAccession: string, at: Date = new Date()) {
+    const s = await this.find(tx, 'id', id, true);
+    if (!s) throw new NotFoundException();
+    return this.apply(tx, tenantId, userId, s, 'collected', 'collect', async () => {
       if (s.accession_no !== scannedAccession.trim().toUpperCase()) {
         throw new ConflictException({ code: 'barcode_mismatch', message: `Scanned ${scannedAccession}, but this is ${s.accession_no}` });
       }
-      await tx.query(`update specimen set collected_at = now(), collected_by = $2, location = 'collection' where id = $1`, [id, userId]);
+      await tx.query(`update specimen set collected_at = $3, collected_by = $2, location = 'collection' where id = $1`, [id, userId, at.toISOString()]);
     });
   }
 
