@@ -1,13 +1,17 @@
-# Same image runs the cloud API and the Branch Node (DEPLOYMENT_MODE=cloud|node).
+# Same image runs the cloud API and the Branch Node (DEPLOYMENT_MODE=cloud|node),
+# and serves the web app, so a branch server needs nothing else on the LAN.
 # Build from the repository root:  docker build -f apps/api/Dockerfile -t lims-api .
 
 FROM node:22-alpine AS build
 WORKDIR /repo
 COPY package.json package-lock.json ./
 COPY apps/api/package.json apps/api/
-RUN npm ci --workspace apps/api
+COPY apps/web/package.json apps/web/
+RUN npm ci --workspace apps/api --workspace apps/web
 COPY apps/api apps/api
-RUN npm run build -w apps/api && npm prune --omit=dev --workspace apps/api
+COPY apps/web apps/web
+RUN npm run build -w apps/api && npm run build -w apps/web \
+ && npm prune --omit=dev --workspace apps/api
 
 FROM node:22-alpine
 ENV NODE_ENV=production
@@ -20,6 +24,8 @@ COPY --from=build /repo/node_modules ./node_modules
 COPY --from=build /repo/apps/api/dist ./apps/api/dist
 COPY --from=build /repo/apps/api/migrations ./apps/api/migrations
 COPY --from=build /repo/apps/api/package.json ./apps/api/
+# Static export of the web app; the API serves it (src/bootstrap.ts).
+COPY --from=build /repo/apps/web/out ./apps/web/out
 USER lims
 WORKDIR /app/apps/api
 EXPOSE 3000

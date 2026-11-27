@@ -157,7 +157,7 @@ export class OrdersService {
   list(tenantId: string, filter: { patientId?: string; status?: string; limit?: number }) {
     return this.db.tx(tenantId, async (tx) => {
       const { rows } = await tx.query(
-        `select o.id, o.order_no, o.patient_id, o.patient_snapshot, o.priority, o.status, o.created_at,
+        `select o.id, o.branch_id, o.order_no, o.patient_id, o.patient_snapshot, o.priority, o.status, o.created_at,
                 (select count(*)::int from order_item i where i.order_id = o.id and not i.cancelled) as tests,
                 r.status as report_status
            from lab_order o left join report r on r.order_id = o.id
@@ -208,14 +208,29 @@ export class OrdersService {
       const status = itemStatus(i.cancelled, live.map((s) => s.status), itemResults as { parameter_code: string; status: string }[], requiredParameters(test), report);
       const base = live.find((s) => s.received_at)?.received_at;
       const tat = order.priority === 'stat' ? (test?.stat_tat_minutes ?? i.tat_minutes) : i.tat_minutes;
-      return { ...i, status, due_at: base ? new Date(new Date(base).getTime() + tat * 60_000).toISOString() : null, results: itemResults };
+      // The test definition from the order's own catalog version, for the result-entry screen.
+      const parameters = (test?.parameters ?? []).map((p) => ({
+        code: p.code, name: p.name, type: p.type, unit: p.unit ?? null, decimals: p.decimals ?? null, coded_values: p.coded_values ?? null,
+        abs_low: p.abs_low ?? null, abs_high: p.abs_high ?? null, formula: p.formula ?? null,
+      }));
+      return {
+        ...i, status, parameters, instructions: test?.instructions ?? null,
+        due_at: base ? new Date(new Date(base).getTime() + tat * 60_000).toISOString() : null, results: itemResults,
+      };
     });
+    // Spec section 9: screens show whether a record is only saved locally or already in the cloud.
+    const aggregateIds = [id, order.patient_id, ...specimens.map((s) => s.id), ...results.map((r) => r.id), ...(report ? [report.id] : [])];
+    const unsynced = await tx.query(
+      `select count(*)::int as n from change_event where aggregate_id = any($1) and sync_status = 'pending'`,
+      [aggregateIds],
+    );
     return {
       ...order,
       total_minor: viewItems.filter((i) => !i.cancelled).reduce((s, i) => s + i.unit_price_minor - i.discount_minor, 0),
       items: viewItems,
       specimens,
       report,
+      unsynced_changes: unsynced.rows[0].n,
     };
   }
 

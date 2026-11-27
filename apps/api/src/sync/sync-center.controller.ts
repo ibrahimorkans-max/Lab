@@ -35,8 +35,8 @@ export class SyncCenterController {
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
+  /** Connection state for the indicator every user sees (UI-000); details below need sync:read. */
   @Get('status')
-  @RequirePermission('sync:read')
   async status(@Auth() a: AuthContext) {
     const db = await this.db.tx(a.tenantId, async (tx) => {
       const counts = await tx.query(

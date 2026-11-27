@@ -72,10 +72,13 @@ export class PatientsService {
       const p = await this.read(tx, id);
       if (!p) throw new NotFoundException();
       const visits = await tx.query(
-        `select id, order_no, priority, status, created_at from lab_order where patient_id = $1 order by created_at desc limit 50`,
+        `select o.id, o.order_no, o.priority, o.status, o.created_at, r.status as report_status,
+                (select count(*)::int from order_item i where i.order_id = o.id and not i.cancelled) as tests
+           from lab_order o left join report r on r.order_id = o.id where o.patient_id = $1 order by o.created_at desc limit 50`,
         [id],
       );
-      return { ...p, orders: visits.rows };
+      const unsynced = await tx.query(`select count(*)::int as n from change_event where aggregate_id = $1 and sync_status = 'pending'`, [id]);
+      return { ...p, orders: visits.rows, unsynced_changes: unsynced.rows[0].n };
     });
   }
 

@@ -6,7 +6,8 @@ Built so far:
 
 - **M0 Foundations**: tenancy, authentication, RBAC, row-level security, the audit trail, CI and the Branch Node installer.
 - **M1 Sync core**: the change-event outbox, signed push and ordered pull between Branch Nodes and the cloud, exactly-once ingest, conflict detection and resolution, reference-data replication for offline login, and the Sync Center API.
-- **M2 Clinical core (API)**: versioned test catalog and interpretation engine, patients, orders, specimens and barcodes, result entry, verification and pathologist authorization, critical values, amendments, and PDF reports. All of it works offline on a Branch Node and syncs to the cloud. The web screens come next.
+- **M2 Clinical core (API)**: versioned test catalog and interpretation engine, patients, orders, specimens and barcodes, result entry, verification and pathologist authorization, critical values, amendments, and PDF reports. All of it works offline on a Branch Node and syncs to the cloud.
+- **M2 Web screens**: sign-in, patients, new order, collection and reception by barcode scan, worklist, result entry, pathologist sign-off, critical values, order and report view, and Sync Center. The API serves the app, so every branch server ships the UI on its LAN.
 
 > **Clinical note.** New labs start with a starter catalog (`apps/api/src/clinical/seed-catalog.ts`) whose reference intervals and critical limits are common textbook adult values. They are not validated for any lab. Each lab must verify or replace them for its own analyzers, methods and population before clinical use.
 
@@ -16,9 +17,11 @@ Built so far:
 | --- | --- |
 | `apps/api` | NestJS API. The same build runs in the cloud and on each Branch Node (`DEPLOYMENT_MODE=cloud\|node`). |
 | `apps/api/migrations` | Ordered SQL migrations, applied by `src/db/migrator.ts`. Never edit one that has been applied anywhere that matters. |
+| `apps/web` | Next.js web app, exported as static files that the API serves. Routes use query strings (`/orders/view/?id=…`). |
 | `apps/api/test` | Integration tests against a real PostgreSQL 16 (embedded locally, a service container in CI). |
 | `deploy/branch-node` | Docker Compose stack and one-command installers for a branch server. |
 | `scripts/dev-db.mjs` | Local PostgreSQL for development, no Docker needed. |
+| `scripts/dev-seed.mjs` | Demo lab with one user per role and a registered branch server. |
 
 ## Run it locally
 
@@ -29,16 +32,32 @@ npm install
 cp .env.example .env          # already done if .env exists
 npm run db:dev                # terminal 1: PostgreSQL on port 54329, data in .data/pg
 npm run migrate               # terminal 2
-npm run dev                   # API on http://localhost:3000/api/v1
+npm run build                 # API and web app
+npm start -w apps/api         # cloud on http://localhost:3000 (UI and /api/v1)
 ```
 
-Create a lab and log in:
+Then, in a third terminal, create the demo lab. It has one user per role and registers a branch server; the script prints the logins:
 
 ```bash
-curl -X POST localhost:3000/api/v1/tenants/signup -H 'content-type: application/json' -d '{
-  "name":"Demo Lab","slug":"demo-lab","country":"PK","currency":"PKR","timezone":"Asia/Karachi",
-  "branch":{"code":"KHI","name":"Karachi Main"},
-  "admin":{"username":"owner","display_name":"Demo Owner","email":"owner@demo-lab.test","password":"demo-password-123"}}'
+npm run db:seed
+```
+
+Create and migrate the branch server's own database (`lims_node`; see "Run a cloud and a node locally" below), then start the branch server:
+
+```bash
+DEPLOYMENT_MODE=node PORT=3100 DATABASE_URL=postgres://lims_app:lims_app_dev@localhost:54329/lims_node npm start -w apps/api
+```
+
+Open http://localhost:3100 and sign in with lab code `demo`. Clinical work happens on the branch server; the cloud at :3000 shows the same records read-only once they sync.
+
+To work on the UI with hot reload, run the web dev server against an API. The API must allow its origin:
+
+```bash
+CORS_ORIGINS=http://localhost:3001 npm start -w apps/api
+```
+
+```bash
+NEXT_PUBLIC_API_BASE=http://localhost:3000 npm run dev:web
 ```
 
 ## Tests

@@ -50,5 +50,5 @@ jobs:
         run: |
           printf 'POSTGRES_PASSWORD=ci-pg-pass\nAPP_DB_PASSWORD=ci-app-pass\nJWT_ACCESS_SECRET=ci-secret-ci-secret-ci-secret-ci-secret\nNODE_ID=01930000-0000-7000-8000-000000000001\nLIMS_PORT=8080\nLIMS_IMAGE=lims-api:ci\n' > .env
           docker compose up -d --no-build
-          for i in $(seq 1 60); do curl -fsS localhost:8080/api/v1/health && exit 0; sleep 2; done
+          for i in $(seq 1 60); do curl -fsS localhost:8080/api/v1/health && curl -fsS -o /dev/null localhost:8080/login/ && exit 0; sleep 2; done
           docker compose logs; exit 1
