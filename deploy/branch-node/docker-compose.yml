@@ -1,0 +1,58 @@
+# Branch Node: one per branch, on the lab LAN (spec section 3).
+# Started by install.sh / install.ps1, which write the .env next to this file and
+# register the node with the cloud (identity kept in the nodedata volume).
+
+name: lims-branch-node
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run the installer first}
+      POSTGRES_DB: lims
+    command: ["postgres", "-c", "synchronous_commit=on", "-c", "fsync=on", "-c", "full_page_writes=on"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d lims"]
+      interval: 5s
+      retries: 20
+
+  migrate:
+    image: ${LIMS_IMAGE:-lims-api:local}
+    build:
+      context: ../..
+      dockerfile: apps/api/Dockerfile
+    command: ["node", "dist/db/migrate-cli.js"]
+    environment:
+      MIGRATION_DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD}@db:5432/lims
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    image: ${LIMS_IMAGE:-lims-api:local}
+    restart: unless-stopped
+    environment:
+      DEPLOYMENT_MODE: node
+      NODE_ID: ${NODE_ID}
+      DATABASE_URL: postgres://lims_app:${APP_DB_PASSWORD}@db:5432/lims
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET}
+      NODE_IDENTITY_FILE: /data/node-identity.json
+      SYNC_INTERVAL_MS: 5000
+      PORT: 3000
+    volumes:
+      - nodedata:/data
+    ports:
+      - "${LIMS_PORT:-8080}:3000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  pgdata:
+  nodedata:

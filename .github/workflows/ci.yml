@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  api:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Build
+        run: npm run build
+      - name: Tests (incl. tenant-isolation gate)
+        run: npm test
+        env:
+          TEST_OWNER_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+
+  branch-node-image:
+    runs-on: ubuntu-latest
+    needs: api
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Branch Node image
+        run: docker build -f apps/api/Dockerfile -t lims-api:ci .
+      - name: Start Branch Node stack and check health
+        working-directory: deploy/branch-node
+        run: |
+          printf 'POSTGRES_PASSWORD=ci-pg-pass\nAPP_DB_PASSWORD=ci-app-pass\nJWT_ACCESS_SECRET=ci-secret-ci-secret-ci-secret-ci-secret\nNODE_ID=01930000-0000-7000-8000-000000000001\nLIMS_PORT=8080\nLIMS_IMAGE=lims-api:ci\n' > .env
+          docker compose up -d --no-build
+          for i in $(seq 1 60); do curl -fsS localhost:8080/api/v1/health && exit 0; sleep 2; done
+          docker compose logs; exit 1

@@ -1,0 +1,171 @@
+# LIMS
+
+Offline-first laboratory management SaaS. The design lives in **LIMS Developer Specification v1.0**; requirement IDs such as `IAM-007` in code comments refer to it.
+
+Built so far:
+
+- **M0 Foundations**: tenancy, authentication, RBAC, row-level security, the audit trail, CI and the Branch Node installer.
+- **M1 Sync core**: the change-event outbox, signed push and ordered pull between Branch Nodes and the cloud, exactly-once ingest, conflict detection and resolution, reference-data replication for offline login, and the Sync Center API.
+- **M2 Clinical core (API)**: versioned test catalog and interpretation engine, patients, orders, specimens and barcodes, result entry, verification and pathologist authorization, critical values, amendments, and PDF reports. All of it works offline on a Branch Node and syncs to the cloud. The web screens come next.
+
+> **Clinical note.** New labs start with a starter catalog (`apps/api/src/clinical/seed-catalog.ts`) whose reference intervals and critical limits are common textbook adult values. They are not validated for any lab. Each lab must verify or replace them for its own analyzers, methods and population before clinical use.
+
+## Layout
+
+| Path | What |
+| --- | --- |
+| `apps/api` | NestJS API. The same build runs in the cloud and on each Branch Node (`DEPLOYMENT_MODE=cloud\|node`). |
+| `apps/api/migrations` | Ordered SQL migrations, applied by `src/db/migrator.ts`. Never edit one that has been applied anywhere that matters. |
+| `apps/api/test` | Integration tests against a real PostgreSQL 16 (embedded locally, a service container in CI). |
+| `deploy/branch-node` | Docker Compose stack and one-command installers for a branch server. |
+| `scripts/dev-db.mjs` | Local PostgreSQL for development, no Docker needed. |
+
+## Run it locally
+
+Needs Node 22 or later.
+
+```bash
+npm install
+cp .env.example .env          # already done if .env exists
+npm run db:dev                # terminal 1: PostgreSQL on port 54329, data in .data/pg
+npm run migrate               # terminal 2
+npm run dev                   # API on http://localhost:3000/api/v1
+```
+
+Create a lab and log in:
+
+```bash
+curl -X POST localhost:3000/api/v1/tenants/signup -H 'content-type: application/json' -d '{
+  "name":"Demo Lab","slug":"demo-lab","country":"PK","currency":"PKR","timezone":"Asia/Karachi",
+  "branch":{"code":"KHI","name":"Karachi Main"},
+  "admin":{"username":"owner","display_name":"Demo Owner","email":"owner@demo-lab.test","password":"demo-password-123"}}'
+```
+
+## Tests
+
+```bash
+npm test
+```
+
+Starts a throwaway PostgreSQL, applies the migrations and runs every suite. Set `TEST_OWNER_DATABASE_URL` to use an existing server instead (CI does). The M0 exit gate is `test/rls.spec.ts` + `test/tenant-isolation.spec.ts`.
+
+## How tenant isolation works
+
+1. Every tenant-owned table has `tenant_id` and a forced RLS policy `tenant_id = app_current_tenant()`.
+2. The API connects as `lims_app`, which is neither superuser nor `BYPASSRLS`, and has no `UPDATE`/`DELETE` on `audit_event`.
+3. All data access goes through `DbService.tx(tenantId, fn)`, which sets `app.tenant_id` for that transaction only. With no tenant set, every table reads as empty.
+4. The tenant id comes only from the verified access token, never from the request.
+
+## API
+
+All under `/api/v1`. Errors are RFC 9457 `application/problem+json` with a stable `code`.
+
+| Endpoint | Permission |
+| --- | --- |
+| `GET /health` | public |
+| `POST /tenants/signup` | public |
+| `POST /auth/login`, `/auth/refresh` | public |
+| `POST /auth/logout`, `/auth/reauth`, `/auth/mfa/enroll`, `/auth/mfa/activate`; `GET /auth/me` | any signed-in user |
+| `GET /tenant` | `tenant:read` |
+| `GET /branches`, `GET /branches/:branchId` | `branch:read` (branch-scoped) |
+| `POST /branches`, `PATCH /branches/:branchId` (`If-Match`) | `branch:manage` |
+| `GET /users`, `GET /users/:id`, `GET /roles` | `user:read` |
+| `POST /users` | `user:manage` |
+| `POST /users/:id/disable` | `user:manage` + re-auth |
+| `POST /users/:id/roles`, `DELETE /users/:id/roles/:roleId` | `role:manage` + re-auth |
+| `POST /roles` | `role:manage` |
+| `PATCH /roles/:id` (`If-Match`) | `role:manage` + re-auth |
+| `GET /audit`, `GET /audit/verify` | `audit:read` |
+
+| `GET /sync/status`, `GET /sync/events`, `GET /sync/conflicts` | `sync:read` |
+| `POST /sync/run` (node: sync now) | `sync:read` |
+| `POST /sync/events/:id/retry` (node: resend a rejected event) | `sync:resolve` |
+| `POST /sync/conflicts/:id/resolve` (cloud) | `sync:resolve` + re-auth |
+| `GET /sync/nodes` (cloud) | `sync:read` |
+| `POST /sync/nodes` (enrol, returns a one-time token), `POST /sync/nodes/:id/revoke` (cloud) | `device:manage` + re-auth |
+| `GET /sync/probes` / `POST /sync/probes`, `PATCH /sync/probes/:id` (`If-Match`) | `sync:read` / `sync:resolve` |
+
+### Clinical endpoints (M2)
+
+Writes happen on the Branch Node that owns the branch (spec 11.1); in the cloud they answer `409 node_only`. Reads work in both modes.
+
+| Endpoint | Permission |
+| --- | --- |
+| `GET /catalog`; `GET`/`PUT /catalog/draft`, `POST /catalog/publish` (cloud, publish needs re-auth) | `catalog:read` / `catalog:manage` |
+| `GET /patients?q=`, `GET /patients/:id`; `POST /patients`, `PATCH /patients/:id` (`If-Match`, reason for name/sex/DOB) | `patient:read` / `patient:create` / `patient:update` |
+| `POST /orders`, `GET /orders`, `GET /orders/:id`, `POST /orders/:id/tests` (add-on), `POST /orders/:id/items/:itemId/cancel` | `order:*` |
+| `POST /specimens/:id/collect` (scan), `POST /specimens/receive` (scan), `POST /specimens/:id/reject`, `GET /specimens/by-accession/:no` | `specimen:*` |
+| `GET /worklist`, `POST /order-items/:id/results`, `POST /order-items/:id/verify`, `POST /order-items/:id/reject` | `result:read` / `result:enter` / `result:verify` |
+| `GET /results/queue`, `POST /results/authorize` (re-auth), `POST /order-items/:id/amend` (re-auth) | `result:authorize` / `result:amend` |
+| `GET /criticals`, `POST /criticals/:id/acknowledge` | `result:read` / `result:critical_ack` |
+| `POST /orders/:id/report`, `GET /orders/:id/report`, `GET /reports/versions/:id/pdf` | `report:issue` / `report:read` |
+| `GET /reports/verify/:id?h=` (behind the QR code; no patient data) | public |
+| `PATCH /tenant/settings` (`offline_authorization`, `single_person_departments`) | `tenant:manage` + re-auth |
+
+PDF reports need Chromium, Chrome or Edge on the machine. It's found automatically, or set `CHROMIUM_PATH`. The Docker image includes Chromium.
+
+Send `X-Branch-Id` to check a permission against a specific branch. On a Branch Node, cloud-only actions (signup, user and role admin, branches, MFA setup, conflict resolution) answer `409 online_only`.
+
+The node-to-cloud protocol lives outside `/api/v1` and authenticates with the node credential (`Authorization: Node <tenant>.<node>.<secret>`): `GET /sync/v1/health`, `POST /sync/v1/register`, `POST /sync/v1/push`, `GET /sync/v1/pull?cursor=`.
+
+## How sync works
+
+Spec section 11 has the full design. In short:
+
+1. Every write on a node commits its domain rows and one `change_event` (the outbox) in the same transaction. Nothing counts as saved until that commit.
+2. The sync worker signs pending events with the node's Ed25519 key and pushes them in `node_seq` order. It marks them done only when the cloud answers. A lost answer means the event is sent again, and the cloud reports it as `duplicate`.
+3. The cloud checks the tenant, node, branch and signature, then applies each event in its own transaction, keyed by `event_id`. If the event's `base_version` is not the record's current version, it becomes a `sync_conflict` and never overwrites anything.
+4. Accepted events get a per-tenant feed position in commit order. Nodes pull the feed and apply each page in one transaction together with the cursor.
+5. Reference data (tenant, branches, roles, users, grants) is owned by the cloud and flows down the same feed, so users can log in on a node while it is offline.
+6. A person resolves conflicts in the cloud. The decision goes out as a `*.resolved` snapshot that every node applies over its local copy.
+
+`sync_probe` is a small aggregate that exercises all of this. Later milestones register their aggregates in `src/sync/registry.ts`.
+
+### Run a cloud and a node locally
+
+Start the database in its own terminal:
+
+```bash
+npm run db:dev
+```
+
+Then migrate and start the cloud on port 3000:
+
+```bash
+npm run migrate && npm run dev
+```
+
+Create a second database named `lims_node`, migrate it with `MIGRATION_DATABASE_URL=postgres://postgres:postgres@localhost:54329/lims_node npm run migrate`, and enrol a node in the cloud (`POST /api/v1/sync/nodes`). Then register the node:
+
+```bash
+npm run node:register -w apps/api -- --cloud http://localhost:3000 --token <enrollment token>
+```
+
+Start the node on port 3100:
+
+```bash
+DEPLOYMENT_MODE=node PORT=3100 DATABASE_URL=postgres://lims_app:lims_app_dev@localhost:54329/lims_node npm run dev
+```
+
+## Branch Node install
+
+First enrol the node in the cloud (`POST /api/v1/sync/nodes`). The enrolment token it returns is valid for 24 hours and works once. Then, from a checkout of this repository on the branch server, on Ubuntu:
+
+```bash
+sudo ./deploy/branch-node/install.sh --cloud https://<cloud> --token <enrollment token>
+```
+
+On Windows, in an elevated PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\deploy\branch-node\install.ps1 -Cloud https://<cloud> -Token <enrollment token>
+```
+
+The installer does the following:
+
+1. Writes `deploy/branch-node/.env` with fresh secrets.
+2. Builds the image and migrates the database.
+3. Registers the node with the cloud. This happens on the first run only, and the identity is kept in the `nodedata` volume.
+4. Starts PostgreSQL 16 and the API on port 8080.
+
+Running it again later upgrades the node in place, and needs no token.

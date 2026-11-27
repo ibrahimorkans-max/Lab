@@ -1,0 +1,20 @@
+{
+  "name": "lims",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Offline-first laboratory management SaaS (see LIMS Developer Specification v1.0)",
+  "workspaces": [
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "db:dev": "node scripts/dev-db.mjs",
+    "migrate": "npm run migrate -w apps/api",
+    "dev": "npm run dev -w apps/api",
+    "build": "npm run build -w apps/api",
+    "typecheck": "npm run typecheck -w apps/api",
+    "test": "npm test -w apps/api"
+  }
+}
