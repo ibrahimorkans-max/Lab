@@ -66,6 +66,7 @@ export default function OrderPage() {
   const [collecting, setCollecting] = useState<OrderView['specimens'][number] | null>(null);
   const [rejecting, setRejecting] = useState<OrderView['specimens'][number] | null>(null);
   const [printing, setPrinting] = useState<OrderView['specimens']>([]);
+  const [printNotice, setPrintNotice] = useState<string | null>(null);
 
   if (loading && !o) return <Loading />;
   if (!o) return <Alert>{error ?? 'Order not found'}</Alert>;
@@ -76,7 +77,14 @@ export default function OrderPage() {
     await report.reload();
   };
 
-  const printLabels = (specimens: OrderView['specimens']) => {
+  /** SPC-003: to a label printer on a Device Agent when there is one, else the browser's print dialog. */
+  const printLabels = async (specimens: OrderView['specimens']) => {
+    const printers = await api<{ items: { id: string; name: string; kind: string }[] }>('/instruments/printers').then((r) => r.items.filter((p) => p.kind === 'label')).catch(() => []);
+    if (printers.length) {
+      const ok = await action.run(() => api('/specimens/labels/print', { body: { specimen_ids: specimens.map((s) => s.id), printer_id: printers[0].id } }).then(() => true));
+      if (ok) setPrintNotice(`Sent ${specimens.length} label${specimens.length === 1 ? '' : 's'} to ${printers[0].name}.`);
+      return;
+    }
     setPrinting(specimens);
     window.addEventListener('afterprint', () => setPrinting([]), { once: true });
     setTimeout(() => window.print(), 50);
@@ -124,6 +132,7 @@ export default function OrderPage() {
         </div>
       </div>
       <Alert kind="warn">{notice}</Alert>
+      <Alert kind="ok">{printNotice}</Alert>
       <Alert>{action.error}</Alert>
 
       <div className="card flush">

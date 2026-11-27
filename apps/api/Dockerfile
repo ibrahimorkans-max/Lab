@@ -7,6 +7,8 @@ WORKDIR /repo
 COPY package.json package-lock.json ./
 COPY apps/api/package.json apps/api/
 COPY apps/web/package.json apps/web/
+# Listed so the lockfile matches; the Device Agent is not part of this image.
+COPY apps/agent/package.json apps/agent/
 RUN npm ci --workspace apps/api --workspace apps/web
 COPY apps/api apps/api
 COPY apps/web apps/web

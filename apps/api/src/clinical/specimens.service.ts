@@ -84,7 +84,7 @@ export class SpecimensService {
   }
 
   /** Moves a received specimen into processing; called when its first result is entered. */
-  async startProcessing(tx: Tx, tenantId: string, userId: string, specimenId: string) {
+  async startProcessing(tx: Tx, tenantId: string, userId: string | null, specimenId: string) {
     const s = await this.find(tx, 'id', specimenId, true);
     if (s?.status === 'received') await this.apply(tx, tenantId, userId, s, 'in_process', 'process', async () => {
       await tx.query(`update specimen set location = 'department' where id = $1`, [specimenId]);
@@ -99,7 +99,7 @@ export class SpecimensService {
     });
   }
 
-  private async apply(tx: Tx, tenantId: string, userId: string, s: SpecimenRow, to: SpecimenStatus, action: string, change: () => Promise<void>) {
+  private async apply(tx: Tx, tenantId: string, userId: string | null, s: SpecimenRow, to: SpecimenStatus, action: string, change: () => Promise<void>) {
     const err = specimenTransitionError(s.status, to);
     if (err || s.status === to) throw new ConflictException({ code: 'invalid_transition', message: err ?? `The specimen is already ${to}` });
     await change();

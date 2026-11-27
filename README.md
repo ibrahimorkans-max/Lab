@@ -26,6 +26,7 @@ Built so far:
 | --- | --- |
 | `apps/api` | NestJS API. The same build runs in the cloud and on each Branch Node (`DEPLOYMENT_MODE=cloud\|node`). |
 | `apps/api/migrations` | Ordered SQL migrations, applied by `src/db/migrator.ts`. Never edit one that has been applied anywhere that matters. |
+| `apps/agent` | Device Agent: runs on a lab PC next to the analyzers and label printers, and talks only to the Branch Node. |
 | `apps/web` | Next.js web app, exported as static files that the API serves. Routes use query strings (`/orders/view/?id=…`). |
 | `apps/api/test` | Integration tests against a real PostgreSQL 16 (embedded locally, a service container in CI). |
 | `deploy/branch-node` | Docker Compose stack and one-command installers for a branch server. |
@@ -200,3 +201,31 @@ The installer does the following:
 4. Starts PostgreSQL 16 and the API on port 8080.
 
 Running it again later upgrades the node in place, and needs no token.
+
+## Analyzers and label printers (M4)
+
+The **Device Agent** (`apps/agent`) runs on a PC on the lab network. It speaks ASTM E1381/E1394 and HL7 v2 (MLLP) to analyzers over TCP (as server or client), a serial port, or a watched folder. Every message is written to a disk spool (write, fsync, rename) before the analyzer gets its ACK, so nothing is lost when the branch server is down or the PC restarts. The agent sends the spool to the Branch Node in order and retries until it gets an answer.
+
+1. In the web app, open **Instruments**, choose **Add agent**, and copy the token. It is shown once.
+2. Add each analyzer with a code and a model preset, then map the analyzer's test codes to catalog parameters (**Test codes…**). A factor converts units where they differ.
+3. Copy `apps/agent/agent.example.json` to `agent.json`, set `node.url`, `node.token`, and the analyzers' connections (the `code` must match), then run:
+
+```powershell
+npm run build -w apps/agent
+```
+
+```powershell
+node apps/agent/dist/main.js agent.json
+```
+
+What happens to a result:
+
+- It is stored as **entered**, with `source = analyzer`. It is never verified or authorized automatically.
+- A result that is already verified is not overwritten. The message waits for a person instead.
+- A message that cannot be imported (unknown barcode, unmapped code, specimen not received) is **quarantined**. It appears under *Waiting for a person*. Fix the cause and choose **Process again**, or **Discard** it with a reason.
+- A resend of the same message within 7 days is recorded as a duplicate and imported once.
+- Host queries (bidirectional analyzers asking for a barcode's tests) are answered with the mapped test codes.
+
+Label printers are listed in the agent configuration (ZPL over TCP 9100, or a device path). **Print labels** on an order sends ZPL to the branch's first label printer, through the agent. With no printer, it falls back to the browser print dialog.
+
+> **The analyzer presets are starting points, not validated drivers.** Sysmex XN, Mindray BC-5000, Roche cobas c111, Beckman AU480 and Snibe Maglumi pass the simulator conformance tests in `apps/api/test/instruments.spec.ts`. The field positions come from the general ASTM/HL7 layout and must be checked against real messages from each instrument during installation, before results are used for patients.

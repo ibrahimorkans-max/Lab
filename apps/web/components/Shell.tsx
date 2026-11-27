@@ -36,7 +36,10 @@ const NAV: { group: string; items: NavItem[] }[] = [
   },
   {
     group: 'System',
-    items: [{ href: '/sync/', label: 'Sync Center', permission: '' }],
+    items: [
+      { href: '/instruments/', label: 'Instruments', permission: 'result:read', mode: 'node' },
+      { href: '/sync/', label: 'Sync Center', permission: '' },
+    ],
   },
 ];
 

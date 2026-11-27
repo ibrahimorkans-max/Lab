@@ -74,7 +74,7 @@ h3 { font-size: 13px; margin: 0 0 6px; font-weight: 600; color: var(--text-2); t
 .boot { display: grid; place-items: center; height: 100vh; color: var(--text-3); }
 
 /* ---------- shell ---------- */
-.shell { display: grid; grid-template-columns: 216px 1fr; min-height: 100vh; }
+.shell { display: grid; grid-template-columns: 216px minmax(0, 1fr); min-height: 100vh; }
 .sidebar { background: var(--surface); border-right: 1px solid var(--border); display: flex; flex-direction: column; position: sticky; top: 0; height: 100vh; }
 .brand { padding: 14px 16px 12px; border-bottom: 1px solid var(--border); }
 .brand strong { display: block; font-size: 15px; }
@@ -136,7 +136,7 @@ label.check { display: inline-flex; align-items: center; gap: 6px; font-size: 13
 @media (max-width: 1000px) { .grid-2, .grid-3 { grid-template-columns: 1fr; } }
 /* Tablets and narrow windows: the sidebar becomes a compact top bar with a scrolling menu. */
 @media (max-width: 1000px) {
-  .shell { grid-template-columns: 1fr; }
+  .shell { grid-template-columns: minmax(0, 1fr); }
   .sidebar { position: static; height: auto; flex-direction: row; flex-wrap: wrap; align-items: center; border-right: 0; border-bottom: 1px solid var(--border); }
   .brand { border-bottom: 0; padding: 8px 12px; }
   .nav { flex-direction: row; overflow-x: auto; padding: 4px 8px; order: 3; width: 100%; border-top: 1px solid var(--border); }

@@ -101,7 +101,19 @@ export class ResultsService {
    * call-back case (RES-009).
    */
   enter(tenantId: string, userId: string, orderItemId: string, values: Values, comments: Record<string, string> = {}) {
-    return this.db.tx(tenantId, async (tx) => {
+    return this.db.tx(tenantId, (tx) => this.enterTx(tx, tenantId, userId, orderItemId, values, comments));
+  }
+
+  /**
+   * The same entry inside a caller's transaction. Analyzer imports use it so a
+   * message's results are imported all together or not at all; their versions
+   * record the analyzer as the source and no person as "entered by" (INS-007).
+   */
+  async enterTx(
+    tx: Tx, tenantId: string, userId: string | null, orderItemId: string, values: Values, comments: Record<string, string> = {},
+    source: { analyzer: true; messageId: string } | null = null,
+  ) {
+    {
       const ctx = await this.context(tx, orderItemId);
       if (!ctx.specimenId) throw new ConflictException({ code: 'specimen_not_received', message: 'The specimen for this test has not been received in the lab' });
       for (const code of Object.keys(values)) {
@@ -124,13 +136,16 @@ export class ResultsService {
         const existing = ctx.results.get(r.code);
         if (existing && (existing.status === 'authorized' || existing.status === 'verified')) continue;
         if (existing && sameValue(existing, r) && !comments[r.code]) continue;
-        const id = await this.writeResult(tx, tenantId, userId, ctx, r, existing, 'enter', 'entered', { comment: comments[r.code] });
+        const id = await this.writeResult(tx, tenantId, userId, ctx, r, existing, 'enter', 'entered', { comment: comments[r.code], instrumentMessageId: source?.messageId });
         if (r.critical) criticals.push(await this.openCritical(tx, tenantId, ctx, id, r));
       }
       if (ctx.specimenId) await this.specimens.startProcessing(tx, tenantId, userId, ctx.specimenId);
-      await this.audit.record(tx, { tenantId, userId, branchId: ctx.order.branch_id, action: 'result.enter', recordType: 'order_item', recordId: orderItemId, after: values });
+      await this.audit.record(tx, {
+        tenantId, userId, branchId: ctx.order.branch_id, action: source ? 'result.import' : 'result.enter', recordType: 'order_item', recordId: orderItemId,
+        after: source ? { values, instrument_message_id: source.messageId } : values,
+      });
       return { ...(await this.itemResults(tx, orderItemId)), critical_result_ids: criticals };
-    });
+    }
   }
 
   /**
@@ -363,8 +378,8 @@ export class ResultsService {
   }
 
   private async writeResult(
-    tx: Tx, tenantId: string, userId: string, ctx: ItemContext, r: ParameterResult, existing: ResultRow | undefined,
-    action: ResultAction, status: ResultStatus, extra: { comment?: string; reason?: string; amended?: boolean },
+    tx: Tx, tenantId: string, userId: string | null, ctx: ItemContext, r: ParameterResult, existing: ResultRow | undefined,
+    action: ResultAction, status: ResultStatus, extra: { comment?: string; reason?: string; amended?: boolean; instrumentMessageId?: string },
   ): Promise<string> {
     const now = new Date().toISOString();
     const id = existing?.id ?? newId();
@@ -393,9 +408,11 @@ export class ResultsService {
     const n = (existing?.current_n ?? 0) + 1;
     const versionId = newId();
     await tx.query(
-      `insert into result_version (id, tenant_id, result_id, n, action, status, value_numeric, value_text, unit, flag, interval, reason, user_id, local_time)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
-      [versionId, tenantId, id, n, action, status, r.value_numeric, r.value_text, r.unit, r.flag, json(r.interval), extra.reason ?? null, userId, now],
+      `insert into result_version (id, tenant_id, result_id, n, action, status, value_numeric, value_text, unit, flag, interval, reason, user_id, local_time,
+         source, instrument_message_id)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+      [versionId, tenantId, id, n, action, status, r.value_numeric, r.value_text, r.unit, r.flag, json(r.interval), extra.reason ?? null, userId, now,
+        extra.instrumentMessageId ? 'analyzer' : 'manual', extra.instrumentMessageId ?? null],
     );
     await emitOwned(tx, this.changes, RESULT, id, existing ? 'result.updated' : 'result.created', {
       baseVersion: existing?.version ?? null,

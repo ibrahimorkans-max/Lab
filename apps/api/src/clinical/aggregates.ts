@@ -75,7 +75,7 @@ export const RESULT: OwnedSpec = {
     parentKey: 'result_id',
     key: ['id'],
     columns: ['id', 'tenant_id', 'result_id', 'n', 'action', 'status', 'value_numeric', 'value_text', 'unit', 'flag', 'interval', 'reason',
-      'user_id', 'local_time', 'signature'],
+      'user_id', 'local_time', 'signature', 'source', 'instrument_message_id'],
     json: ['interval', 'signature'],
   }],
   validate: (prev, next, payload) => {

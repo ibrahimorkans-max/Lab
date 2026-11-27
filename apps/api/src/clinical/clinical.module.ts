@@ -19,6 +19,6 @@ import { SpecimensService } from './specimens.service';
 @Module({
   controllers: [CatalogController, PatientsController, OrdersController, SpecimensController, ResultsController, ReportsController],
   providers: [CatalogService, PatientsService, OrdersService, SpecimensService, ResultsService, ReportsService, PdfRenderer],
-  exports: [CatalogService],
+  exports: [CatalogService, ResultsService],
 })
 export class ClinicalModule {}

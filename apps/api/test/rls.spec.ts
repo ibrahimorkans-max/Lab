@@ -43,6 +43,7 @@ describe('Row-level security (database layer)', () => {
     'catalog_draft', 'catalog_version', 'number_sequence', 'patient', 'lab_order', 'order_item', 'specimen', 'specimen_item',
     'result', 'result_version', 'critical_result', 'report', 'report_version',
     'invoice', 'invoice_line', 'payment', 'refund', 'credit_note',
+    'agent', 'analyzer', 'instrument_message', 'printer', 'print_job',
   ];
 
   it.each(syncTables)('%s: no rows are visible without a tenant context', async (t) => {

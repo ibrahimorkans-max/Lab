@@ -15,8 +15,9 @@
     "migrate": "npm run migrate -w apps/api",
     "dev": "npm run dev -w apps/api",
     "dev:web": "npm run dev -w apps/web",
-    "build": "npm run build -w apps/api && npm run build -w apps/web",
-    "typecheck": "npm run typecheck -w apps/api && npm run typecheck -w apps/web",
-    "test": "npm test -w apps/api"
+    "build": "npm run build -w apps/api && npm run build -w apps/web && npm run build -w apps/agent",
+    "typecheck": "npm run typecheck -w apps/api && npm run typecheck -w apps/web && npm run typecheck -w apps/agent",
+    "test": "npm test -w apps/agent && npm test -w apps/api",
+    "agent": "npm start -w apps/agent"
   }
 }

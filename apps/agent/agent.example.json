@@ -1,0 +1,15 @@
+{
+  "node": { "url": "http://192.168.1.10:8080", "token": "<agent id>.<secret from the Instruments screen>" },
+  "spool_dir": "C:/ProgramData/LIMS/agent/spool",
+  "analyzers": [
+    { "code": "XN1", "protocol": "astm", "transport": { "type": "tcp-server", "port": 5001 } },
+    { "code": "BC5000", "protocol": "hl7", "transport": { "type": "tcp-server", "port": 5002 } },
+    { "code": "C111", "protocol": "astm", "transport": { "type": "serial", "path": "COM3", "baudRate": 9600 } },
+    { "code": "AU480", "protocol": "astm", "transport": { "type": "tcp-client", "host": "192.168.1.40", "port": 6000 } },
+    { "code": "MAGLUMI", "protocol": "astm", "transport": { "type": "folder", "path": "C:/Maglumi/LIS" } }
+  ],
+  "printers": [
+    { "id": "lbl-1", "name": "Reception label printer", "kind": "label", "type": "tcp", "host": "192.168.1.50", "port": 9100 },
+    { "id": "lbl-usb", "name": "Collection room (USB)", "kind": "label", "type": "device", "path": "\\.\USB001" }
+  ]
+}

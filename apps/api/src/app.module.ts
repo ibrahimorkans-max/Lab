@@ -9,6 +9,7 @@ import { HealthController } from './health.controller';
 import { SyncModule } from './sync/sync.module';
 import { ClinicalModule } from './clinical/clinical.module';
 import { BillingModule } from './billing/billing.module';
+import { InstrumentsModule } from './instruments/instruments.module';
 import { TenancyController } from './tenancy/tenancy.controller';
 import { TenancyService } from './tenancy/tenancy.service';
 import { RolesController } from './users/roles.controller';
@@ -27,7 +28,7 @@ export class AppModule {
   static forRoot(config: AppConfig): DynamicModule {
     return {
       module: AppModule,
-      imports: [ConfigModule.forRoot(config), DbModule, AuditModule, AuthModule, SyncModule, ClinicalModule, BillingModule],
+      imports: [ConfigModule.forRoot(config), DbModule, AuditModule, AuthModule, SyncModule, ClinicalModule, BillingModule, InstrumentsModule],
       controllers: [HealthController, TenancyController, BranchesController, UsersController, RolesController, AuditController],
       providers: [TenancyService],
     };
