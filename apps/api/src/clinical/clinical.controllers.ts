@@ -23,6 +23,7 @@ import {
   IsDateString,
   IsEmail,
   IsIn,
+  IsInt,
   IsNumber,
   IsObject,
   IsOptional,
@@ -175,12 +176,25 @@ class ClinicalDto {
   @IsOptional() @IsString() @MaxLength(1000) notes?: string;
 }
 
+class ApproverDto {
+  @IsString() @Length(1, 100) username: string;
+  @IsString() @Length(1, 200) password: string;
+}
+
+class DiscountDto {
+  @IsOptional() @IsNumber() percent?: number;
+  @IsOptional() @IsInt() amount_minor?: number;
+  @IsString() @Length(3, 300) reason: string;
+  @IsOptional() @ValidateNested() @Type(() => ApproverDto) approver?: ApproverDto;
+}
+
 class OrderDto {
   @IsUUID() patient_id: string;
   @IsArray() @ArrayMinSize(1) @ArrayMaxSize(50) @IsString({ each: true }) items: string[];
   @IsIn(['routine', 'urgent', 'stat']) priority: 'routine' | 'urgent' | 'stat';
   @IsOptional() @IsString() @MaxLength(120) referring_doctor?: string;
   @IsOptional() @ValidateNested() @Type(() => ClinicalDto) clinical?: ClinicalDto;
+  @IsOptional() @ValidateNested() @Type(() => DiscountDto) discount?: DiscountDto;
 }
 
 class AddTestsDto {
@@ -203,7 +217,7 @@ export class OrdersController {
   @OnlyIn('node')
   @RequirePermission('order:create')
   create(@Auth() a: AuthContext, @Body() dto: OrderDto) {
-    return this.orders.create(a.tenantId, a.userId, dto);
+    return this.orders.create(a.tenantId, a.userId, dto, { canApproveDiscount: (branchId) => a.allows('billing:approve_discount', branchId) });
   }
 
   @Get()

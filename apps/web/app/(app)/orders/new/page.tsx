@@ -3,7 +3,7 @@
 import { useRouter, useSearchParams } from 'next/navigation';
 import { FormEvent, useMemo, useState } from 'react';
 import { Alert, Loading, useAction, useLoad } from '@/components/ui';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import { ageFrom, money, patientName, sexLabel } from '@/lib/format';
 import { useSession } from '@/lib/session';
 
@@ -49,6 +49,9 @@ export default function NewOrder() {
   const [pregnant, setPregnant] = useState(false);
   const [fasting, setFasting] = useState('');
   const [notes, setNotes] = useState('');
+  const [discountPct, setDiscountPct] = useState('');
+  const [discountReason, setDiscountReason] = useState('');
+  const [approver, setApprover] = useState<{ username: string; password: string } | null>(null);
   const { busy, error, run } = useAction();
 
   const c = catalog.data;
@@ -84,16 +87,25 @@ export default function NewOrder() {
   const p = patient.data;
 
   const toggle = (code: string) => setSelected((s) => (s.includes(code) ? s.filter((x) => x !== code) : [...s, code]));
+  const discount = Number(discountPct) > 0
+    ? { percent: Number(discountPct), reason: discountReason.trim(), ...(approver?.username ? { approver } : {}) }
+    : undefined;
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    const order = await run(() =>
-      api<{ id: string; warnings: { message: string }[] }>('/orders', {
+    const order = await run(async () => {
+      try {
+        return await api<{ id: string; warnings: { message: string }[] }>('/orders', {
         body: {
-          patient_id: p.id, items: selected, priority, referring_doctor: doctor.trim() || undefined,
+          patient_id: p.id, items: selected, priority, referring_doctor: doctor.trim() || undefined, discount,
           clinical: { ...(p.sex === 'F' ? { pregnant } : {}), ...(fasting ? { fasting_hours: Number(fasting) } : {}), ...(notes.trim() ? { notes: notes.trim() } : {}) },
         },
-      }),
-    );
+      });
+      } catch (err) {
+        // BIL-007: above the limit a supervisor confirms at the desk with their own password.
+        if (err instanceof ApiError && err.code === 'discount_approval_required' && !approver) setApprover({ username: '', password: '' });
+        throw err;
+      }
+    });
     if (order) {
       const warn = order.warnings.map((w) => w.message).join(' ');
       router.push(`/orders/view/?id=${order.id}${warn ? `&notice=${encodeURIComponent(warn)}` : ''}`);
@@ -144,7 +156,10 @@ export default function NewOrder() {
                       <td><button type="button" className="ghost small" aria-label={`Remove ${l.name}`} onClick={() => toggle(l.code)}>✕</button></td>
                     </tr>
                   ))}
-                  <tr><td><strong>Total</strong></td><td className="num"><strong>{money(summary.total, c.currency)}</strong></td><td /></tr>
+                  {Number(discountPct) > 0 && (
+                    <tr><td>Discount {discountPct}%</td><td className="num">−{money(Math.round((summary.total * Number(discountPct)) / 100), c.currency)}</td><td /></tr>
+                  )}
+                  <tr><td><strong>Total</strong></td><td className="num"><strong>{money(summary.total - (Number(discountPct) > 0 ? Math.round((summary.total * Number(discountPct)) / 100) : 0), c.currency)}</strong></td><td /></tr>
                 </tbody>
               </table>
             )}
@@ -172,6 +187,16 @@ export default function NewOrder() {
                 <label className="check" style={{ alignSelf: 'end' }}><input type="checkbox" checked={pregnant} onChange={(e) => setPregnant(e.target.checked)} /> Pregnant</label>
               )}
               <label className="field wide">Clinical notes<textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} /></label>
+              <label className="field">Discount (%)<input type="number" min={0} max={100} step="0.5" value={discountPct} onChange={(e) => setDiscountPct(e.target.value)} /></label>
+              {Number(discountPct) > 0 && (
+                <label className="field">Discount reason<input value={discountReason} onChange={(e) => setDiscountReason(e.target.value)} required minLength={3} /></label>
+              )}
+              {approver && Number(discountPct) > 0 && (
+                <>
+                  <label className="field">Supervisor username<input value={approver.username} onChange={(e) => setApprover({ ...approver, username: e.target.value })} autoComplete="off" required /></label>
+                  <label className="field">Supervisor password<input type="password" value={approver.password} onChange={(e) => setApprover({ ...approver, password: e.target.value })} autoComplete="off" required /></label>
+                </>
+              )}
             </div>
           </div>
           <div className="actions" style={{ marginTop: 14, justifyContent: 'flex-end' }}>

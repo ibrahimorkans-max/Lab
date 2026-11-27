@@ -1,4 +1,4 @@
-import { Inject, Injectable, OnModuleDestroy } from '@nestjs/common';
+import { Inject, Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { Pool, PoolClient } from 'pg';
 import { APP_CONFIG, AppConfig } from '../config/config';
 
@@ -13,8 +13,14 @@ export type Tx = PoolClient;
 export class DbService implements OnModuleDestroy {
   readonly pool: Pool;
 
+  private readonly log = new Logger('Database');
+
   constructor(@Inject(APP_CONFIG) config: AppConfig) {
     this.pool = new Pool({ connectionString: config.databaseUrl, max: 20 });
+    // When PostgreSQL restarts or drops connections, idle clients emit 'error'. Unhandled,
+    // that would crash the whole server; the pool already discards the broken client and
+    // opens a new one on the next request, so we only log it.
+    this.pool.on('error', (err) => this.log.warn(`Idle database connection lost: ${err.message}`));
   }
 
   async tx<T>(tenantId: string, fn: (tx: Tx) => Promise<T>): Promise<T> {

@@ -4,9 +4,10 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { FormEvent, useState } from 'react';
 import { Barcode } from '@/components/Barcode';
+import { BillingCard } from '@/components/BillingCard';
 import { Alert, Dialog, Flag, Loading, Priority, Status, SyncBadge, useAction, useLoad } from '@/components/ui';
 import { api, openPdf } from '@/lib/api';
-import { ageFrom, money, PatientSnapshot, patientName, sexLabel, shortTime, time } from '@/lib/format';
+import { ageFrom, PatientSnapshot, patientName, sexLabel, shortTime, time } from '@/lib/format';
 import { useSession } from '@/lib/session';
 
 interface OrderView {
@@ -77,6 +78,7 @@ export default function OrderPage() {
 
   const printLabels = (specimens: OrderView['specimens']) => {
     setPrinting(specimens);
+    window.addEventListener('afterprint', () => setPrinting([]), { once: true });
     setTimeout(() => window.print(), 50);
   };
   const issue = () => {
@@ -127,7 +129,6 @@ export default function OrderPage() {
       <div className="card flush">
         <div className="card-head">
           <h2>Tests</h2>
-          <span className="muted">Total {money(o.total_minor, o.currency)}</span>
         </div>
         <table className="data">
           <thead><tr><th>Test</th><th>Department</th><th>Status</th><th>Due</th><th>Flags</th><th /></tr></thead>
@@ -201,6 +202,8 @@ export default function OrderPage() {
           )}
         </div>
       </div>
+
+      <BillingCard orderId={o.id} />
 
       {(o.clinical.notes || o.referring_doctor || o.clinical.fasting_hours !== undefined || o.clinical.pregnant) && (
         <div className="card" style={{ marginTop: 14 }}>

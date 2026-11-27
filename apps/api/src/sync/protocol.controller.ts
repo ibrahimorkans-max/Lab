@@ -2,7 +2,7 @@ import { Body, Controller, Get, Headers, HttpCode, Post, Query } from '@nestjs/c
 import { IsArray, IsOptional, IsString, MaxLength } from 'class-validator';
 import { OnlyIn, Public } from '../auth/auth.decorators';
 import { ChangeEnvelope } from './envelope';
-import { IngestService, MIN_NODE_VERSION } from './ingest.service';
+import { AuditWire, IngestService, MIN_NODE_VERSION } from './ingest.service';
 
 class RegisterDto {
   @IsString() @MaxLength(200) enrollment_token: string;
@@ -16,6 +16,10 @@ class PushDto {
   @IsOptional() @IsString() @MaxLength(40) app_version?: string;
   // Each envelope is checked field by field in IngestService; a bad one is rejected on its own.
   @IsArray() events: ChangeEnvelope[];
+}
+
+class AuditPushDto {
+  @IsArray() events: AuditWire[];
 }
 
 /**
@@ -43,6 +47,14 @@ export class ProtocolController {
   async push(@Headers('authorization') auth: string | undefined, @Body() dto: PushDto) {
     const node = await this.ingest.authenticate(auth);
     return this.ingest.push(node, dto.events, dto.sent_at);
+  }
+
+  /** AUD-001: the node's audit chain, in seq order; the cloud checks every link. */
+  @Post('audit')
+  @HttpCode(200)
+  async audit(@Headers('authorization') auth: string | undefined, @Body() dto: AuditPushDto) {
+    const node = await this.ingest.authenticate(auth);
+    return this.ingest.pushAudit(node, dto.events);
   }
 
   @Get('pull')

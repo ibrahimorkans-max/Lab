@@ -18,7 +18,8 @@ export interface AuditInput {
   reason?: string | null;
 }
 
-const GENESIS = Buffer.alloc(32);
+/** prev_hash of the first event in a chain. */
+export const GENESIS = Buffer.alloc(32);
 
 /** Fields that never go into audit `before`/`after` snapshots. */
 const REDACT = new Set(['password_hash', 'mfa_secret', 'refresh_hash', 'password']);
@@ -96,7 +97,8 @@ export class AuditService {
   }
 }
 
-interface ChainedEvent {
+/** The fields an audit hash covers, in the form they are hashed. */
+export interface ChainedEvent {
   id: string;
   tenant_id: string;
   node_id: string;
@@ -113,7 +115,7 @@ interface ChainedEvent {
   local_time: string;
 }
 
-function chainHash(prev: Buffer, event: ChainedEvent): Buffer {
+export function chainHash(prev: Buffer, event: ChainedEvent): Buffer {
   return createHash('sha256').update(prev).update(canonicalJson(event)).digest();
 }
 

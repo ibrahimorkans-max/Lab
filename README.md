@@ -8,6 +8,15 @@ Built so far:
 - **M1 Sync core**: the change-event outbox, signed push and ordered pull between Branch Nodes and the cloud, exactly-once ingest, conflict detection and resolution, reference-data replication for offline login, and the Sync Center API.
 - **M2 Clinical core (API)**: versioned test catalog and interpretation engine, patients, orders, specimens and barcodes, result entry, verification and pathologist authorization, critical values, amendments, and PDF reports. All of it works offline on a Branch Node and syncs to the cloud.
 - **M2 Web screens**: sign-in, patients, new order, collection and reception by barcode scan, worklist, result entry, pathologist sign-off, critical values, order and report view, and Sync Center. The API serves the app, so every branch server ships the UI on its LAN.
+- **M3 Billing and hardening**:
+  - Every order issues an invoice with frozen prices.
+  - Discounts above the lab's limit need a supervisor's password at the desk.
+  - Payments are idempotent, with gapless receipt numbers and receipts marked "Issued offline" when the branch was offline.
+  - Refunds need a password re-entry, and a cancelled test is credited by a credit note instead of editing the invoice.
+  - Outstanding balances by age, and a daily report that is marked provisional until the branch syncs.
+  - Branch audit chains reach the cloud and are checked link by link.
+  - On a full disk the branch server refuses new writes instead of failing halfway.
+  - The database pool survives PostgreSQL restarts.
 
 > **Clinical note.** New labs start with a starter catalog (`apps/api/src/clinical/seed-catalog.ts`) whose reference intervals and critical limits are common textbook adult values. They are not validated for any lab. Each lab must verify or replace them for its own analyzers, methods and population before clinical use.
 
@@ -119,7 +128,10 @@ Writes happen on the Branch Node that owns the branch (spec 11.1); in the cloud 
 | `GET /criticals`, `POST /criticals/:id/acknowledge` | `result:read` / `result:critical_ack` |
 | `POST /orders/:id/report`, `GET /orders/:id/report`, `GET /reports/versions/:id/pdf` | `report:issue` / `report:read` |
 | `GET /reports/verify/:id?h=` (behind the QR code; no patient data) | public |
-| `PATCH /tenant/settings` (`offline_authorization`, `single_person_departments`) | `tenant:manage` + re-auth |
+| `PATCH /tenant/settings` (`offline_authorization`, `single_person_departments`, `discount_limit_pct`) | `tenant:manage` + re-auth |
+| `GET /orders/:id/invoice`, `GET /payments/:id/receipt`, `GET /billing/outstanding`, `GET /billing/daily?date=` | `billing:read` |
+| `POST /invoices/:id/payments` (requires `Idempotency-Key`) | `billing:collect` |
+| `POST /payments/:id/refunds` (requires `Idempotency-Key`) | `billing:refund` + re-auth |
 
 PDF reports need Chromium, Chrome or Edge on the machine. It's found automatically, or set `CHROMIUM_PATH`. The Docker image includes Chromium.
 

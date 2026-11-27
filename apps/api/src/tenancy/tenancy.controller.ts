@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Patch, Post, Req } from '@nestjs/common';
 import { Type } from 'class-transformer';
-import { IsArray, IsBoolean, IsEmail, IsOptional, IsString, Length, Matches, MaxLength, MinLength, ValidateNested } from 'class-validator';
+import { IsArray, IsBoolean, IsEmail, IsNumber, IsOptional, IsString, Length, Matches, Max, MaxLength, Min, MinLength, ValidateNested } from 'class-validator';
 import { Request } from 'express';
 import { Auth, AuthContext, OnlyIn, Public, RequirePermission, RequireReauth } from '../auth/auth.decorators';
 import { MIN_PASSWORD_LENGTH } from '../auth/password';
@@ -34,6 +34,8 @@ export class TenantSettingsDto {
   @IsOptional() @IsBoolean() offline_authorization?: boolean;
   /** RES-007: departments where the person who entered a result may also verify it. */
   @IsOptional() @IsArray() @IsString({ each: true }) single_person_departments?: string[];
+  /** BIL-007: discounts up to this percent need no supervisor (default 0). */
+  @IsOptional() @IsNumber() @Min(0) @Max(100) discount_limit_pct?: number;
 }
 
 @Controller()

@@ -1,5 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { AuditService } from '../audit/audit.service';
+import { BillingService, DiscountInput } from '../billing/billing.service';
 import { newId } from '../common/ids';
 import { DbService, Tx } from '../db/db.service';
 import { ChangeLogService } from '../sync/change-log.service';
@@ -19,6 +20,8 @@ export interface OrderInput {
   referring_doctor?: string;
   /** Visit-level clinical facts (PAT-009): pregnant, fasting_hours, medications, notes. */
   clinical?: { pregnant?: boolean; fasting_hours?: number; medications?: string; notes?: string };
+  /** Invoice discount (BIL-007); above the user's limit it needs a supervisor. */
+  discount?: DiscountInput;
 }
 
 export type ItemStatus = 'registered' | 'collected' | 'in_process' | 'resulted' | 'verified' | 'authorized' | 'reported' | 'cancelled';
@@ -44,13 +47,14 @@ export class OrdersService {
     private readonly audit: AuditService,
     private readonly catalog: CatalogService,
     private readonly patients: PatientsService,
+    private readonly billing: BillingService,
   ) {}
 
   /**
    * Creates the order, its items with frozen prices, and one specimen per
    * container type, with accession numbers from this node's own sequence (works offline).
    */
-  create(tenantId: string, userId: string, input: OrderInput) {
+  create(tenantId: string, userId: string, input: OrderInput, opts: { canApproveDiscount: (branchId: string) => boolean } = { canApproveDiscount: () => false }) {
     const branchId = this.patients.nodeBranch();
     if (!input.items?.length) throw new BadRequestException({ code: 'no_tests', message: 'Choose at least one test' });
     return this.db.tx(tenantId, async (tx) => {
@@ -81,6 +85,11 @@ export class OrdersService {
       await this.insertItems(tx, tenantId, id, planned, now, 0);
       await emitOwned(tx, this.changes, ORDER, id, 'order.created', { baseVersion: null });
       await this.createSpecimens(tx, tenantId, branchId, branchCode, id, planned, now, null);
+      // BIL-001: the invoice is issued with the order, in the same transaction.
+      await this.billing.createForOrder(
+        tx, { tenantId, userId, canApproveDiscount: opts.canApproveDiscount(branchId) },
+        { id, branchId, branchCode, patientId: patient.id, currency: catalog.doc.currency }, billable(planned), input.discount,
+      );
 
       await this.audit.record(tx, {
         tenantId, userId, branchId, action: 'order.create', recordType: 'lab_order', recordId: id,
@@ -123,6 +132,7 @@ export class OrdersService {
         s.version++;
       }
       await this.createSpecimens(tx, tenantId, order.branch_id, branchCode, orderId, fresh, now, null);
+      await this.billing.addLines(tx, tenantId, orderId, billable(planned));
       await this.audit.record(tx, { tenantId, userId, branchId: order.branch_id, action: 'order.add_tests', recordType: 'lab_order', recordId: orderId, after: { added: planned.map((p) => p.test.code) } });
       return this.view(tx, orderId);
     });
@@ -145,6 +155,8 @@ export class OrdersService {
         [orderId, live.rows[0].n === 0, reason],
       );
       await emitOwned(tx, this.changes, ORDER, orderId, 'order.updated', { baseVersion: order.version, transition: { action: 'cancel_item', reason } });
+      // BIL-009: the charge for a cancelled test is credited; the invoice itself is not edited.
+      await this.billing.creditForCancelledItem(tx, { tenantId, userId }, orderId, itemId, reason);
       await this.audit.record(tx, { tenantId, userId, branchId: order.branch_id, action: 'order.cancel_item', recordType: 'order_item', recordId: itemId, reason });
       return this.view(tx, orderId);
     });
@@ -339,6 +351,9 @@ export function planItems(doc: CatalogDoc, codes: string[], branchCode: string, 
   }
   return out;
 }
+
+const billable = (planned: PlannedItem[]) =>
+  planned.map((p) => ({ orderItemId: p.id, description: p.profile ? `${p.test.name} (${p.profile})` : p.test.name, unitMinor: p.price, taxBp: p.test.tax_bp ?? 0 }));
 
 /** Measured parameters must all have a value; calculated ones may stay empty (e.g. LDL with TG > 400). */
 export function requiredParameters(test: CatalogTest | undefined): string[] {

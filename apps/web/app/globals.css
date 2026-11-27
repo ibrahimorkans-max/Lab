@@ -233,3 +233,10 @@ table.entry tr.locked input { background: var(--surface-2); }
 }
 .print-area { display: none; }
 @media print { .print-area { display: block; } }
+
+/* ---------- receipt (80 mm thermal printer, BIL-005) ---------- */
+@media print {
+  .print-area.receipt .receipt-body { width: 72mm; font: 9pt/1.35 'Consolas', 'Courier New', monospace; color: #000; }
+  .print-area.receipt hr { border: 0; border-top: 1px dashed #000; margin: 4px 0; }
+  .print-area.receipt .row { display: flex; justify-content: space-between; gap: 8px; }
+}

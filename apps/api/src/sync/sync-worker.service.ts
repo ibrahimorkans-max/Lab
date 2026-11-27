@@ -124,6 +124,7 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
     try {
       await this.push(summary);
       await this.pull(summary);
+      await this.pushAudit();
       this.failures = 0;
       this.nextAttemptAt = 0;
       this.lastSuccessAt = new Date();
@@ -179,6 +180,34 @@ export class SyncWorkerService implements OnModuleInit, OnModuleDestroy {
         if (r.status === 'rejected') summary.rejected++;
       }
     });
+  }
+
+  /**
+   * AUD-001: sends this node's audit chain to the cloud in seq order, so history
+   * that has left the node can no longer be rewritten unnoticed. The cloud refuses a
+   * broken chain; that error stays visible in Sync Center until it is investigated.
+   */
+  private async pushAudit() {
+    const identity = this.identity!;
+    for (;;) {
+      const batch = await this.db.tx(identity.tenant_id, async (tx) => {
+        const state = await tx.query('select audit_pushed_seq::int as s from node_sync_state where tenant_id = $1', [identity.tenant_id]);
+        if (!state.rows[0]) return null; // nothing synced yet
+        const { rows } = await tx.query(
+          `select id, seq::int as seq, branch_id, user_id, device_id, action, record_type, record_id, before, after, reason, local_time,
+                  encode(prev_hash, 'hex') as prev_hash, encode(hash, 'hex') as hash
+             from audit_event where node_id = $1 and seq > $2 order by seq limit $3`,
+          [identity.node_id, state.rows[0].s, PUSH_BATCH],
+        );
+        return rows.map((r) => ({ ...r, local_time: new Date(r.local_time).toISOString() }));
+      });
+      if (!batch?.length) return;
+      const { received_to_seq } = await this.client!.pushAudit(batch);
+      await this.db.tx(identity.tenant_id, (tx) =>
+        tx.query('update node_sync_state set audit_pushed_seq = greatest(audit_pushed_seq, $2) where tenant_id = $1', [identity.tenant_id, received_to_seq]),
+      );
+      if (batch.length < PUSH_BATCH) return;
+    }
   }
 
   private async pull(summary: SyncRunSummary) {

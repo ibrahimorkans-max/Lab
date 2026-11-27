@@ -16,6 +16,7 @@ import { Auth, AuthContext, OnlyIn, RequirePermission, RequireReauth } from '../
 import { APP_CONFIG, AppConfig } from '../config/config';
 import { DbService } from '../db/db.service';
 import { ProbeService } from './probe.service';
+import { StorageService } from './storage.service';
 import { SyncWorkerService } from './sync-worker.service';
 
 class ResolveDto {
@@ -32,6 +33,7 @@ export class SyncCenterController {
     private readonly db: DbService,
     private readonly worker: SyncWorkerService,
     private readonly probes: ProbeService,
+    private readonly storage: StorageService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
@@ -83,6 +85,8 @@ export class SyncCenterController {
       pull_cursor: Number(db.state?.pull_cursor ?? 0),
       outbox,
       open_conflicts: db.openConflicts,
+      storage: await this.storage.status(),
+      audit_pushed_seq: Number(db.state?.audit_pushed_seq ?? 0),
     };
   }
 

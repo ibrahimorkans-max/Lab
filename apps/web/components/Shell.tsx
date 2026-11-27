@@ -22,6 +22,7 @@ const NAV: { group: string; items: NavItem[] }[] = [
     items: [
       { href: '/patients/', label: 'Patients', permission: 'patient:read' },
       { href: '/collect/', label: 'Collection', permission: 'specimen:collect', mode: 'node' },
+      { href: '/billing/', label: 'Billing', permission: 'billing:read' },
     ],
   },
   {

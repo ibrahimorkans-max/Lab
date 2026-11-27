@@ -48,6 +48,12 @@ export interface OwnedSpec {
    * accepting the event (e.g. the signer's permission was revoked, AUT-007).
    */
   review?(tx: Tx, prev: Row | null, next: Row, e: ChangeEnvelope): Promise<{ kind: string; detail: Row } | null>;
+  /**
+   * Invariants checked against the stored state after the change is written
+   * (spec 4.4 #16), e.g. refunds never exceed payments. A violation undoes the
+   * change and turns the event into a conflict.
+   */
+  check?(tx: Tx, id: string): Promise<string | null>;
 }
 
 const ROOT_REQUIRED = ['id', 'tenant_id', 'branch_id', 'version'];
@@ -97,11 +103,22 @@ export function ownedAggregate(spec: OwnedSpec): AggregateHandler {
           for (const row of p.append?.[a.table] ?? []) await insertOnce(tx, a, checkChild(row, a, next, e), a.key);
         }
       } catch (err) {
-        if ((err as { code?: string }).code === '23503') {
+        const code = (err as { code?: string }).code;
+        if (code === '23503') {
           await tx.query('rollback to savepoint owned_apply');
           return { kind: 'deferred', reason: 'Waiting for a related record' };
         }
+        // A database rule (unique key, check constraint) refused the change: keep it for review, never drop it silently.
+        if (code === '23505' || code === '23514') {
+          await tx.query('rollback to savepoint owned_apply');
+          return { kind: 'conflict', conflict: 'constraint_violation', detail: { reason: (err as Error).message, incoming: next } };
+        }
         throw err;
+      }
+      const broken = spec.check ? await spec.check(tx, e.aggregate_id) : null;
+      if (broken) {
+        await tx.query('rollback to savepoint owned_apply');
+        return { kind: 'conflict', conflict: 'invariant_violation', detail: { reason: broken, incoming: next } };
       }
 
       if (ctx.side === 'cloud' && spec.review) {

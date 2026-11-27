@@ -9,7 +9,8 @@ export class ProblemFilter implements ExceptionFilter {
   catch(err: unknown, host: ArgumentsHost) {
     const res = host.switchToHttp().getResponse<Response>();
     const problem = toProblem(err);
-    if (problem.status >= 500) this.log.error(err instanceof Error ? err.stack : String(err));
+    // Deliberate 5xx answers (e.g. 507 storage_full) are not crashes; only unexpected errors get a stack trace.
+    if (problem.status >= 500 && !(err instanceof HttpException)) this.log.error(err instanceof Error ? err.stack : String(err));
     // A permission or row-level-security refusal from PostgreSQL is a bug or an attack: answer 404, but log it.
     if ((err as { code?: string })?.code === '42501') this.log.error(`Database refused access: ${(err as Error).message}`);
     res.status(problem.status).type('application/problem+json').json(problem);

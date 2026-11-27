@@ -33,9 +33,9 @@ export const cloudUrl = (cloud: INestApplication) => {
 };
 
 /** Enrols a node for the lab's first branch in the cloud and registers it, like the installer does. */
-export async function enrollNode(cloud: INestApplication, lab: Lab, name = 'Branch server'): Promise<NodeIdentity> {
+export async function enrollNode(cloud: INestApplication, lab: Lab, name = 'Branch server', branchId = lab.branchId): Promise<NodeIdentity> {
   await api(cloud).post('/api/v1/auth/reauth').set(bearer(lab.token)).send({ password: PASSWORD }).expect(204);
-  const res = await api(cloud).post('/api/v1/sync/nodes').set(bearer(lab.token)).send({ branch_id: lab.branchId, name }).expect(201);
+  const res = await api(cloud).post('/api/v1/sync/nodes').set(bearer(lab.token)).send({ branch_id: branchId, name }).expect(201);
   return registerNode(cloudUrl(cloud), res.body.enrollment_token);
 }
 

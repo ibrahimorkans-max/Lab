@@ -42,6 +42,7 @@ describe('Row-level security (database layer)', () => {
     'change_event', 'tenant_feed', 'node', 'node_sync_state', 'sync_conflict', 'sync_probe',
     'catalog_draft', 'catalog_version', 'number_sequence', 'patient', 'lab_order', 'order_item', 'specimen', 'specimen_item',
     'result', 'result_version', 'critical_result', 'report', 'report_version',
+    'invoice', 'invoice_line', 'payment', 'refund', 'credit_note',
   ];
 
   it.each(syncTables)('%s: no rows are visible without a tenant context', async (t) => {
@@ -83,7 +84,7 @@ describe('Row-level security (database layer)', () => {
     expect(del.rowCount).toBe(0);
   });
 
-  it.each(['catalog_version', 'result_version', 'report_version'])('%s is append-only for the runtime role', async (t) => {
+  it.each(['catalog_version', 'result_version', 'report_version', 'payment', 'refund', 'credit_note'])('%s is append-only for the runtime role', async (t) => {
     await expect(asTenant(a.tenantId, () => c.query(`update ${t} set id = id`))).rejects.toThrow(/permission denied/);
     await expect(asTenant(a.tenantId, () => c.query(`delete from ${t}`))).rejects.toThrow(/permission denied/);
   });

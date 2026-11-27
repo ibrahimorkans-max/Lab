@@ -1,6 +1,6 @@
 import { createHash, createPublicKey, randomBytes, timingSafeEqual } from 'node:crypto';
-import { BadRequestException, Injectable, UnauthorizedException } from '@nestjs/common';
-import { AuditService } from '../audit/audit.service';
+import { BadRequestException, ConflictException, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
+import { AuditService, chainHash, ChainedEvent, GENESIS } from '../audit/audit.service';
 import { isUuid, newId } from '../common/ids';
 import { DbService, Tx } from '../db/db.service';
 import { InvalidPayload } from './aggregates';
@@ -24,6 +24,7 @@ export interface AuthedNode {
 /** Cloud side of the sync protocol (spec 11.4): node auth, registration, push and pull. */
 @Injectable()
 export class IngestService {
+  private readonly log = new Logger('Ingest');
   constructor(
     private readonly db: DbService,
     private readonly changes: ChangeLogService,
@@ -193,6 +194,59 @@ export class IngestService {
     );
   }
 
+  /**
+   * AUD-001: a node's audit chain arrives in seq order. Each event must extend the
+   * chain the cloud already holds (prev_hash = last hash) and hash to exactly what
+   * the node says. Anything else means the node's history was altered: the batch
+   * is refused, logged, and the node keeps retrying until someone investigates.
+   * Events the cloud already holds are skipped if identical, so resends are harmless.
+   */
+  async pushAudit(node: AuthedNode, events: AuditWire[]): Promise<{ received_to_seq: number }> {
+    if (!Array.isArray(events) || events.length > MAX_PUSH_EVENTS) {
+      throw new BadRequestException({ code: 'batch_too_large', message: `Send between 0 and ${MAX_PUSH_EVENTS} audit events` });
+    }
+    return this.db.tx(node.tenantId, async (tx) => {
+      const n = (await tx.query('select audit_seq, audit_hash from node where id = $1 for update', [node.id])).rows[0];
+      let seq = Number(n.audit_seq);
+      let head: Buffer = n.audit_hash ?? GENESIS;
+      for (const e of events) {
+        const hash = Buffer.from(String(e.hash ?? ''), 'hex');
+        const prev = Buffer.from(String(e.prev_hash ?? ''), 'hex');
+        if (!Number.isSafeInteger(e.seq) || e.seq < 1) throw chainBroken(e.seq, 'seq must be a positive integer');
+        if (e.seq <= seq) {
+          const stored = await tx.query('select hash from audit_event where node_id = $1 and seq = $2', [node.id, e.seq]);
+          if (!stored.rows[0] || !stored.rows[0].hash.equals(hash)) throw this.tampered(node, e.seq, 'differs from the copy the cloud already holds');
+          continue;
+        }
+        if (e.seq !== seq + 1) throw chainBroken(e.seq, `expected seq ${seq + 1}`);
+        if (!prev.equals(head)) throw this.tampered(node, e.seq, 'does not follow the previous event');
+        const fields: ChainedEvent = {
+          id: e.id, tenant_id: node.tenantId, node_id: node.id, seq: e.seq, branch_id: e.branch_id ?? null, user_id: e.user_id ?? null,
+          device_id: e.device_id ?? null, action: e.action, record_type: e.record_type, record_id: e.record_id ?? null,
+          before: e.before ?? null, after: e.after ?? null, reason: e.reason ?? null, local_time: new Date(e.local_time).toISOString(),
+        };
+        if (!chainHash(prev, fields).equals(hash)) throw this.tampered(node, e.seq, 'does not match its own hash');
+        await tx.query(
+          `insert into audit_event (id, tenant_id, node_id, seq, branch_id, user_id, device_id, action, record_type, record_id, before, after,
+             reason, local_time, server_time, prev_hash, hash)
+           values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14, now(), $15, $16)`,
+          [fields.id, node.tenantId, node.id, e.seq, fields.branch_id, fields.user_id, fields.device_id, fields.action, fields.record_type,
+            fields.record_id, fields.before === null ? null : JSON.stringify(fields.before), fields.after === null ? null : JSON.stringify(fields.after),
+            fields.reason, fields.local_time, prev, hash],
+        );
+        seq = e.seq;
+        head = hash;
+      }
+      await tx.query('update node set audit_seq = $2, audit_hash = $3 where id = $1', [node.id, seq, seq ? head : null]);
+      return { received_to_seq: seq };
+    });
+  }
+
+  private tampered(node: AuthedNode, seq: number, why: string) {
+    this.log.error(`Audit chain of node ${node.id} (tenant ${node.tenantId}) is broken at seq ${seq}: the event ${why}`);
+    return chainBroken(seq, `The audit event ${why}`);
+  }
+
   /** Feed for one node: accepted events of its tenant after `cursor`, excluding its own. */
   async pull(node: AuthedNode, cursor: number, limit: number) {
     const n = Math.min(Math.max(limit || MAX_PULL_EVENTS, 1), MAX_PULL_EVENTS);
@@ -232,6 +286,27 @@ function envelopeShapeError(e: ChangeEnvelope): string | null {
   if (!Array.isArray(e.depends_on) || !e.depends_on.every(isUuid)) return 'depends_on must be a uuid array';
   return null;
 }
+
+/** An audit event as a node sends it; hashes are hex. */
+export interface AuditWire {
+  id: string;
+  seq: number;
+  branch_id?: string | null;
+  user_id?: string | null;
+  device_id?: string | null;
+  action: string;
+  record_type: string;
+  record_id?: string | null;
+  before?: unknown;
+  after?: unknown;
+  reason?: string | null;
+  local_time: string;
+  prev_hash: string;
+  hash: string;
+}
+
+const chainBroken = (seq: number, detail: string) =>
+  new ConflictException({ code: 'audit_chain_broken', message: `Audit chain rejected at seq ${seq}: ${detail}`, at_seq: seq });
 
 const sha256 = (s: string) => createHash('sha256').update(s).digest();
 const nodeUnauthorized = () => new UnauthorizedException({ code: 'node_unauthenticated', message: 'Unknown, revoked or invalid node credential' });

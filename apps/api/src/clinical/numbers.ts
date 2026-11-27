@@ -25,3 +25,6 @@ export const formatMrn = (branchCode: string, n: number) => `${branchCode}-${pad
 export const formatOrderNo = (branchCode: string, at: Date, n: number) => `${branchCode}-${yy(at)}${mm(at)}-${pad(n, 6)}`;
 /** KHI260001842: Code 128 friendly, no separators (SPC-001). */
 export const formatAccession = (branchCode: string, at: Date, n: number) => `${branchCode}${yy(at)}${pad(n, 7)}`;
+
+/** KHI-INV-26-000001, KHI-R-26-000001 (receipt), KHI-RF-… (refund), KHI-CN-… (credit note); gapless per branch and year (BIL-006). */
+export const formatDocNo = (branchCode: string, kind: string, at: Date, n: number) => `${branchCode}-${kind}-${yy(at)}-${pad(n, 6)}`;

@@ -3,11 +3,14 @@ import {
   ConflictException,
   ExecutionContext,
   ForbiddenException,
+  HttpException,
+  HttpStatus,
   Inject,
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
 import { APP_CONFIG, AppConfig } from '../config/config';
+import { StorageService } from '../sync/storage.service';
 import { SyncWorkerService } from '../sync/sync-worker.service';
 import { Reflector } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
@@ -36,6 +39,7 @@ export class AccessGuard implements CanActivate {
     private readonly jwt: JwtService,
     private readonly db: DbService,
     private readonly sync: SyncWorkerService,
+    private readonly storage: StorageService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
@@ -56,6 +60,13 @@ export class AccessGuard implements CanActivate {
     // On a Branch Node every action happens in the node's own branch.
     const branchId = requestedBranch(req) ?? (this.config.deploymentMode === 'node' ? (this.config.nodeIdentity?.branch_id ?? null) : null);
     if (!(await this.sync.credentialsFresh())) throw offlineExpired();
+    // OFF-013: refuse new writes on a full disk rather than fail halfway; reads keep working.
+    if (req.method !== 'GET' && !req.path.includes('/auth/') && (await this.storage.status())?.level === 'full') {
+      throw new HttpException(
+        { code: 'storage_full', message: 'The branch server is out of disk space. Nothing was saved. Free space or contact support.' },
+        HttpStatus.INSUFFICIENT_STORAGE,
+      );
+    }
 
     const state = await this.db.tx(claims.tid, async (tx) => {
       // A branch id from another tenant is invisible under RLS, so it can never be "in scope".

@@ -7,12 +7,13 @@ import { ProbesController } from './probes.controller';
 import { ProtocolController } from './protocol.controller';
 import { ReferenceService } from './reference';
 import { SyncCenterController } from './sync-center.controller';
+import { StorageService } from './storage.service';
 import { SyncWorkerService } from './sync-worker.service';
 
 @Global()
 @Module({
   controllers: [ProtocolController, NodesController, SyncCenterController, ProbesController],
-  providers: [ChangeLogService, ReferenceService, IngestService, ProbeService, SyncWorkerService],
-  exports: [ChangeLogService, ReferenceService, SyncWorkerService],
+  providers: [ChangeLogService, ReferenceService, IngestService, ProbeService, SyncWorkerService, StorageService],
+  exports: [ChangeLogService, ReferenceService, SyncWorkerService, StorageService],
 })
 export class SyncModule {}

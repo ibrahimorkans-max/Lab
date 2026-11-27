@@ -27,6 +27,8 @@ export interface CatalogTest {
   approval: 'technical' | 'medical';
   status: 'active' | 'inactive' | 'unavailable';
   instructions?: string;
+  /** Sales tax in basis points (1700 = 17%); most medical tests are exempt (0). */
+  tax_bp?: number;
   parameters: CatalogParameter[];
 }
 
@@ -122,6 +124,7 @@ export function validateCatalog(doc: CatalogDoc): string[] {
     if (t.stat_tat_minutes !== undefined && (!Number.isInteger(t.stat_tat_minutes) || t.stat_tat_minutes <= 0)) {
       err(`${where}: stat_tat_minutes must be a positive integer`);
     }
+    if (t.tax_bp !== undefined && (!Number.isInteger(t.tax_bp) || t.tax_bp < 0 || t.tax_bp > 10_000)) err(`${where}: tax_bp must be 0-10000`);
     if (!['technical', 'medical'].includes(t.approval)) err(`${where}: approval must be technical or medical`);
     if (!['active', 'inactive', 'unavailable'].includes(t.status)) err(`${where}: invalid status`);
     if (!Array.isArray(t.parameters) || !t.parameters.length) {

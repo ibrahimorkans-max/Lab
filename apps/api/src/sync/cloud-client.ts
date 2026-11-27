@@ -17,6 +17,10 @@ export class CloudClient {
     return this.call('POST', '/sync/v1/push', { node_id: this.identity.node_id, sent_at: new Date().toISOString(), app_version: appVersion, events });
   }
 
+  pushAudit(events: unknown[]): Promise<{ received_to_seq: number }> {
+    return this.call('POST', '/sync/v1/audit', { events });
+  }
+
   pull(cursor: number, limit = 1000): Promise<{ events: FeedEvent[]; next_cursor: number; has_more: boolean }> {
     return this.call('GET', `/sync/v1/pull?cursor=${cursor}&limit=${limit}`);
   }
