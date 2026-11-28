@@ -6,7 +6,8 @@ import { resolve } from 'node:path';
 
 const dataDir = resolve('.data/pg');
 const port = Number(process.env.DEV_DB_PORT ?? 54329);
-const pg = new EmbeddedPostgres({ databaseDir: dataDir, user: 'postgres', password: 'postgres', port, persistent: true });
+// UTF-8 regardless of the OS code page: patient names and templates may be in Urdu or any other script.
+const pg = new EmbeddedPostgres({ databaseDir: dataDir, user: 'postgres', password: 'postgres', port, persistent: true, initdbFlags: ['--encoding=UTF8', '--locale=C'] });
 
 if (!existsSync(dataDir)) await pg.initialise();
 await pg.start();

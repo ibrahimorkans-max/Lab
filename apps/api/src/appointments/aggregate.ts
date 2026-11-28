@@ -32,7 +32,7 @@ export const APPOINTMENT: OwnedSpec = {
   root: {
     table: 'appointment',
     columns: ['id', 'tenant_id', 'branch_id', 'kind', 'patient_id', 'starts_at', 'ends_at', 'status', 'tests', 'notes', 'source', 'address', 'lat', 'lng',
-      'charge_minor', 'assigned_to', 'order_id', 'status_reason', 'created_by', 'version', 'origin_node_id', 'created_at', 'updated_at'],
+      'charge_minor', 'assigned_to', 'order_id', 'status_reason', 'created_by', 'booking_request_id', 'version', 'origin_node_id', 'created_at', 'updated_at'],
     json: ['address'],
   },
   append: [{

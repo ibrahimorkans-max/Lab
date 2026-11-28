@@ -51,6 +51,12 @@ const REF_TABLES: Record<string, RefTable> = {
       'version', 'created_at', 'created_by'],
     json: ['levels', 'consumption'],
   },
+  // A visit asked for in the portal (cloud); the branch's node books it (APT-001).
+  booking_request: {
+    table: 'booking_request',
+    columns: ['id', 'tenant_id', 'branch_id', 'account_id', 'patient_id', 'starts_at', 'tests', 'notes', 'version', 'created_at'],
+    immutable: true,
+  },
 };
 
 export type ReferenceAggregate = keyof typeof REF_TABLES | 'user_roles';
@@ -95,6 +101,9 @@ export class ReferenceService {
     for (const id of users) await this.publish(tx, tenantId, 'user_roles', id);
     for (const id of await ids('select id from catalog_version order by number')) await this.publish(tx, tenantId, 'catalog_version', id);
     for (const id of await ids('select id from inv_item order by created_at')) await this.publish(tx, tenantId, 'inv_item', id);
+    for (const id of await ids(
+      `select r.id from booking_request r where r.starts_at > now() and not exists (select 1 from appointment a where a.booking_request_id = r.id) order by r.created_at`,
+    )) await this.publish(tx, tenantId, 'booking_request', id);
   }
 }
 

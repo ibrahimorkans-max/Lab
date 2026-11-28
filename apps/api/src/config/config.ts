@@ -21,6 +21,10 @@ export interface AppConfig {
   offlineCredentialHours: number;
   /** Chromium or Edge executable for PDF reports; found automatically when unset. */
   chromiumPath?: string;
+  /** Cloud mode: notification worker tick in ms (NTF-002/004). 0 or unset disables it (tests drive it by hand). */
+  notifyIntervalMs?: number;
+  /** Address patients use to reach the cloud (portal and report links). */
+  publicUrl?: string;
 }
 
 export const APP_CONFIG = Symbol('APP_CONFIG');
@@ -49,6 +53,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     syncIntervalMs: Number(env.SYNC_INTERVAL_MS ?? 5000),
     offlineCredentialHours: Math.min(Number(env.OFFLINE_CREDENTIAL_HOURS ?? 72), 168),
     chromiumPath: env.CHROMIUM_PATH || undefined,
+    notifyIntervalMs: Number(env.NOTIFY_INTERVAL_MS ?? 10_000),
+    publicUrl: env.PUBLIC_URL || undefined,
   };
 }
 

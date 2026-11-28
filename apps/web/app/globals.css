@@ -242,7 +242,7 @@ table.entry tr.locked input { background: var(--surface-2); }
 }
 
 /* ---------- field app (phlebotomist's phone, APT-003) ---------- */
-.field { max-width: 560px; margin: 0 auto; padding: 12px 14px 40px; }
+.field-app { max-width: 560px; margin: 0 auto; padding: 12px 14px 40px; }
 .field-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 4px 0 12px; position: sticky; top: 0; background: var(--bg); z-index: 2; }
 .field-head > div { display: flex; flex-direction: column; min-width: 0; }
 .field-head strong { font-size: 16px; }
@@ -271,7 +271,7 @@ table.entry tr.locked input { background: var(--surface-2); }
 .btn-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .btn-row.stack { flex-direction: column; align-items: stretch; }
 button.block { width: 100%; justify-content: center; padding: 12px; font-size: 15px; }
-.field button:not(.small):not(.conn), .field .btn { min-height: 44px; }
+.field-app button:not(.small):not(.conn), .field-app .btn { min-height: 44px; }
 .warn-text { color: var(--warn); font-weight: 600; }
 table.data.compact td { padding: 5px 0; border-bottom: 1px dashed var(--border); }
 table.data.compact tr:last-child td { border-bottom: 0; }
@@ -288,3 +288,24 @@ table.data tr.sub td { background: var(--surface-2); }
 .pick-list button { justify-content: flex-start; font-weight: 500; }
 .day-check { display: inline-flex; align-items: center; gap: 2px; margin-right: 6px; font-size: 12px; font-weight: 400; }
 a.btn.small { padding: 4px 9px; font-size: 12.5px; }
+
+/* ---------- patient portal (POR-002) ---------- */
+.portal { max-width: 640px; margin: 0 auto; padding: 16px 14px 48px; }
+.portal-login { margin-top: 8vh; display: grid; gap: 12px; }
+.portal-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 8px; }
+.portal-head > div { display: flex; flex-direction: column; }
+.portal-head strong { font-size: 17px; }
+.portal-head span { color: var(--text-3); font-size: 12.5px; }
+.portal .card.portal-item { margin: 10px 0 0; }
+.portal > .btn, .portal > button.block { margin-bottom: 4px; }
+.portal-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.portal-row em, .portal-tests em { font-style: normal; }
+.portal-tests { list-style: none; padding: 0; margin: 10px 0 0; display: grid; gap: 6px; }
+.portal-tests li { display: flex; justify-content: space-between; gap: 10px; }
+.portal-book { display: grid; gap: 12px; }
+.portal-tests-pick { max-height: 220px; overflow: auto; display: grid; gap: 6px; border: 1px solid var(--border); border-radius: var(--radius); padding: 8px; }
+.portal-prefs { display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-end; margin-top: 8px; }
+label.check { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; }
+.ok-text { color: var(--ok); }
+.portal-book label.field, .portal-login label.field { width: 100%; justify-self: stretch; }
+.portal-book label.field input, .portal-book label.field select, .portal-login label.field input { width: 100%; }

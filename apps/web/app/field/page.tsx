@@ -132,7 +132,7 @@ export default function FieldApp() {
   const current = sheet?.visits.find((v) => v.id === open);
 
   return (
-    <div className="field">
+    <div className="field-app">
       <header className="field-head">
         <div>
           <strong>{sheet ? `Home visits · ${new Date(`${sheet.date}T12:00:00`).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}` : 'Home visits'}</strong>
@@ -415,7 +415,7 @@ function FieldLogin({ onDone }: { onDone: (user: string) => void }) {
     }
   };
   return (
-    <div className="field">
+    <div className="field-app">
       <form className="card field-login" onSubmit={submit}>
         <h1>Home visits</h1>
         <p className="muted">Sign in at the branch. After that the app works without a connection.</p>

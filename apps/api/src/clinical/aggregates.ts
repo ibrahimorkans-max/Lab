@@ -127,27 +127,29 @@ export const CLINICAL_AGGREGATES = [PATIENT, ORDER, SPECIMEN, RESULT, CRITICAL, 
 
 /**
  * AUT-007: when an authorization made on a node arrives, check the signer still
- * holds result:authorize for that branch and is active. If not, keep the result
+ * holds the right to sign it for that branch and is active: result:authorize for
+ * medical release, result:verify for tests released by verification (AUT-005). If not, keep the result
  * (it is a fact that it was signed) but open a review case.
  */
 async function authorizationReview(tx: Tx, prev: Row | null, next: Row, e: ChangeEnvelope) {
   if (next.status !== 'authorized' || prev?.status === 'authorized') return null;
   const signer = next.authorized_by as string;
   const signedAt = String(next.authorized_at ?? e.local_time);
+  const needed = next.approval_mode === 'technical' ? 'result:verify' : 'result:authorize';
   const { rows } = await tx.query(
     `select u.status,
             exists (select 1 from user_role ur join role r on r.id = ur.role_id
-                     where ur.user_id = u.id and 'result:authorize' = any(r.permissions)
+                     where ur.user_id = u.id and $4 = any(r.permissions)
                        and (ur.all_branches or $2 = any(ur.branch_ids))
                        and (ur.valid_from is null or ur.valid_from <= $3)
                        and (ur.valid_until is null or ur.valid_until > $3)) as allowed
        from app_user u where u.id = $1`,
-    [signer, next.branch_id, signedAt],
+    [signer, next.branch_id, signedAt, needed],
   );
   const s = rows[0];
   if (s && s.status === 'active' && s.allowed) return null;
   return {
     kind: 'authorization_review',
-    detail: { signer, signed_at: signedAt, reason: !s ? 'unknown user' : s.status !== 'active' ? 'user is disabled' : 'user does not hold result:authorize for this branch' },
+    detail: { signer, signed_at: signedAt, reason: !s ? 'unknown user' : s.status !== 'active' ? 'user is disabled' : `user does not hold ${needed} for this branch` },
   };
 }

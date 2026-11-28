@@ -14,6 +14,7 @@ import { OrdersService, OrderView } from './orders.service';
 import { PdfRenderer } from './pdf-renderer';
 import { fixed, renderReportHtml, ReportModel, ReportTest, TEMPLATE_VERSION } from './report-template';
 import { CatalogService } from './catalog.service';
+import { NotificationsService } from '../notifications/notifications.service';
 
 @Injectable()
 export class ReportsService {
@@ -26,6 +27,7 @@ export class ReportsService {
     private readonly catalog: CatalogService,
     private readonly sync: SyncWorkerService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    private readonly notifications: NotificationsService,
   ) {}
 
   /**
@@ -91,6 +93,13 @@ export class ReportsService {
         append: { report_version: [{ id: versionId }] },
         transition: { action: 'issue', status },
       });
+      // NTF-002: asked for here, with the report; sent from the cloud once it is confirmed there.
+      if (status !== 'preliminary') {
+        await this.notifications.request(tx, {
+          tenantId, branchId: view.branch_id, event: 'report_ready', patientId: view.patient_id, orderId, reportId,
+          payload: { report_version_id: versionId, status, order_no: view.order_no },
+        });
+      }
       await this.audit.record(tx, {
         tenantId, userId, branchId: view.branch_id, action: 'report.issue', recordType: 'report', recordId: reportId,
         after: { n, status, content_sha256: contentSha }, reason: note,

@@ -309,7 +309,7 @@ describe('Clinical workflow on a Branch Node', () => {
       await goOnline();
       const conflicts = (await api(cloud).get('/api/v1/sync/conflicts?status=open').set(bearer(lab.token))).body.items;
       const review = conflicts.find((c: { kind: string; aggregate: string }) => c.kind === 'authorization_review' && c.aggregate === 'result');
-      expect(review.detail.reason).toBe('user does not hold result:authorize for this branch');
+      expect(review.detail.reason).toBe('user does not hold result:verify for this branch');
       expect(await scalar(db().ownerUrl, `select count(*) as n from result where order_id = $1 and status = 'authorized'`, [order.id])).toBe(1);
     });
 

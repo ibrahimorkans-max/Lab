@@ -6,6 +6,9 @@ import { DbService } from '../db/db.service';
 import { ChangeLogService } from './change-log.service';
 import { lockProbe, PROBE, PROBE_COLUMNS } from './probe.aggregate';
 
+/** Conflicts that kept the incoming change and only ask a person to look at it. */
+const REVIEW_KINDS = ['authorization_review', 'possible_duplicate'];
+
 /**
  * Writes to the sync probe. The same code runs on a node (event goes to the
  * outbox) and in the cloud (event is accepted and published at once).
@@ -82,6 +85,18 @@ export class ProbeService {
       const c = rows[0];
       if (!c) throw new NotFoundException();
       if (c.status !== 'open') throw new ConflictException({ code: 'already_resolved', message: 'This conflict is already resolved' });
+      // Review cases (AUT-007, PAT-005) kept the incoming change; resolving one records who reviewed it and why.
+      if (REVIEW_KINDS.includes(c.kind)) {
+        if (choice !== 'keep_current') throw new BadRequestException({ code: 'invalid_choice', message: 'A review case is closed with keep_current' });
+        await tx.query(
+          `update sync_conflict set status = 'resolved', resolution = 'reviewed', note = $2, resolved_by = $3, resolved_at = now() where id = $1`,
+          [conflictId, note, userId],
+        );
+        await this.audit.record(tx, {
+          tenantId, userId, action: 'sync.review_closed', recordType: c.aggregate, recordId: c.aggregate_id, after: { kind: c.kind, detail: c.detail }, reason: note,
+        });
+        return { id: conflictId, status: 'resolved', resolution: 'reviewed' };
+      }
       if (c.aggregate !== PROBE) throw new BadRequestException({ code: 'unsupported_aggregate', message: `No resolver for ${c.aggregate}` });
 
       let current = await lockProbe(tx, c.aggregate_id);

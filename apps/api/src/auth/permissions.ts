@@ -17,6 +17,7 @@ export const PERMISSIONS = [
   'inventory:read', 'inventory:manage',
   'appointment:read', 'appointment:manage',
   'sync:read', 'sync:resolve',
+  'notification:read', 'notification:manage',
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
@@ -44,7 +45,7 @@ export const ROLE_TEMPLATES: { name: string; description: string; permissions: P
     permissions: [
       'tenant:read', 'branch:read', 'user:read', 'audit:read', 'patient:read', 'catalog:read', 'order:read',
       'specimen:read', 'result:read', 'report:read', 'billing:read', 'billing:approve_discount', 'inventory:read',
-      'appointment:read', 'sync:read',
+      'appointment:read', 'sync:read', 'notification:read',
     ],
   },
   {

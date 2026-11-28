@@ -46,6 +46,8 @@ describe('Row-level security (database layer)', () => {
     'agent', 'analyzer', 'instrument_message', 'printer', 'print_job',
     'cash_shift', 'shift_adjustment', 'expense', 'inv_item', 'stock_lot', 'stock_movement', 'purchase_order', 'purchase_order_line', 'goods_receipt',
     'appointment_schedule', 'appointment', 'appointment_event',
+    'notification_request', 'notification_template', 'notification_delivery', 'notification_attempt', 'patient_preference',
+    'portal_account', 'portal_otp', 'portal_session', 'report_link', 'booking_request',
   ];
 
   it.each(syncTables)('%s: no rows are visible without a tenant context', async (t) => {

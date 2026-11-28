@@ -12,6 +12,8 @@ import { BillingModule } from './billing/billing.module';
 import { InstrumentsModule } from './instruments/instruments.module';
 import { InventoryModule } from './inventory/inventory.module';
 import { AppointmentsModule } from './appointments/appointments.module';
+import { NotificationsModule } from './notifications/notifications.module';
+import { PortalModule } from './portal/portal.module';
 import { TenancyController } from './tenancy/tenancy.controller';
 import { TenancyService } from './tenancy/tenancy.service';
 import { RolesController } from './users/roles.controller';
@@ -30,7 +32,7 @@ export class AppModule {
   static forRoot(config: AppConfig): DynamicModule {
     return {
       module: AppModule,
-      imports: [ConfigModule.forRoot(config), DbModule, AuditModule, AuthModule, SyncModule, ClinicalModule, BillingModule, InstrumentsModule, InventoryModule, AppointmentsModule],
+      imports: [ConfigModule.forRoot(config), DbModule, AuditModule, AuthModule, SyncModule, ClinicalModule, BillingModule, InstrumentsModule, InventoryModule, AppointmentsModule, NotificationsModule, PortalModule],
       controllers: [HealthController, TenancyController, BranchesController, UsersController, RolesController, AuditController],
       providers: [TenancyService],
     };

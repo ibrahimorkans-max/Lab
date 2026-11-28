@@ -41,6 +41,7 @@ const NAV: { group: string; items: NavItem[] }[] = [
     items: [
       { href: '/inventory/', label: 'Inventory', permission: 'inventory:read' },
       { href: '/instruments/', label: 'Instruments', permission: 'result:read', mode: 'node' },
+      { href: '/messages/', label: 'Messages', permission: 'notification:read' },
       { href: '/sync/', label: 'Sync Center', permission: '' },
     ],
   },

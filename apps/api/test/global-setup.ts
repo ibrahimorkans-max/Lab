@@ -31,6 +31,8 @@ export default async function globalSetup() {
       port,
       persistent: false,
       onLog: () => {},
+      // Patient names and message templates are in any script (Urdu included): UTF-8, whatever the OS code page.
+      initdbFlags: ['--encoding=UTF8', '--locale=C'],
     });
     await pg.initialise();
     await pg.start();

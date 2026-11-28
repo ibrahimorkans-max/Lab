@@ -1,7 +1,10 @@
-import { BadRequestException, ConflictException, ForbiddenException, HttpException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, HttpException, Inject, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { AuditService } from '../audit/audit.service';
 import { BillingService, PaymentMethod } from '../billing/billing.service';
+import { CatalogDoc } from '../clinical/catalog';
 import { CatalogService } from '../clinical/catalog.service';
+import { APP_CONFIG, AppConfig } from '../config/config';
+import { NotificationsService } from '../notifications/notifications.service';
 import { OrdersService } from '../clinical/orders.service';
 import { SpecimensService } from '../clinical/specimens.service';
 import { newId } from '../common/ids';
@@ -65,7 +68,9 @@ const MAX_FUTURE_MS = 10 * 60_000;
 
 /** APT-001..003 on the branch server. */
 @Injectable()
-export class AppointmentsService {
+export class AppointmentsService implements OnModuleInit, OnModuleDestroy {
+  private timer: NodeJS.Timeout | null = null;
+
   constructor(
     private readonly db: DbService,
     private readonly changes: ChangeLogService,
@@ -74,7 +79,22 @@ export class AppointmentsService {
     private readonly specimens: SpecimensService,
     private readonly billing: BillingService,
     private readonly catalog: CatalogService,
+    private readonly notifications: NotificationsService,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
+
+  /** On a branch server: book the portal's requests as they arrive from the cloud. */
+  onModuleInit() {
+    const id = this.config.nodeIdentity;
+    if (this.config.deploymentMode !== 'node' || !id || !this.config.syncIntervalMs) return;
+    this.timer = setInterval(() => void this.processBookingRequests(id.tenant_id, id.branch_id)
+      .catch((e) => new Logger('Appointments').error(`Portal bookings: ${(e as Error).message}`)), Math.max(this.config.syncIntervalMs, 5000));
+    this.timer.unref();
+  }
+
+  onModuleDestroy() {
+    if (this.timer) clearInterval(this.timer);
+  }
 
   // ------------------------------------------------------------------ schedule (APT-001)
 
@@ -138,7 +158,14 @@ export class AppointmentsService {
     }
     const start = new Date(b.starts_at);
     if (Number.isNaN(start.getTime())) throw new BadRequestException({ code: 'invalid_time', message: 'starts_at must be a date and time' });
-    return this.db.tx(tenantId, async (tx) => {
+    return this.db.tx(tenantId, (tx) => this.bookTx(tx, tenantId, branchId, userId, b, start));
+  }
+
+  private async bookTx(
+    tx: Tx, tenantId: string, branchId: string, userId: string | null, b: BookingInput, start: Date,
+    opts: { source: 'staff' | 'portal'; bookingRequestId?: string } = { source: 'staff' },
+  ) {
+    {
       // Bookings for a branch are serialized on its schedule row, so capacity can never be oversold.
       const sched = (await tx.query('select id from appointment_schedule where branch_id = $1 for update', [branchId])).rows[0];
       if (!sched) throw new ConflictException({ code: 'no_schedule', message: 'Set up the booking schedule for this branch first' });
@@ -162,6 +189,7 @@ export class AppointmentsService {
       let charge: number | null = null;
       if (b.kind === 'home') {
         if (b.home!.assigned_to) await this.checkCollector(tx, branchId, b.home!.assigned_to);
+        if (!userId) throw new BadRequestException({ code: 'staff_only', message: 'Home collections are booked by staff' });
         const order = await this.orders.createTx(tx, tenantId, userId, {
           patient_id: b.patient_id, items: tests, priority: 'routine', clinical: b.notes ? { notes: `Home collection. ${b.notes}` } : { notes: 'Home collection' },
         });
@@ -175,19 +203,72 @@ export class AppointmentsService {
       const id = newId();
       await tx.query(
         `insert into appointment (id, tenant_id, branch_id, kind, patient_id, starts_at, ends_at, status, tests, notes, source, address, lat, lng, charge_minor,
-           assigned_to, order_id, created_by, version, origin_node_id, created_at, updated_at)
-         values ($1,$2,$3,$4,$5,$6,$7,'booked',$8,$9,'staff',$10,$11,$12,$13,$14,$15,$16,1,$17,now(),now())`,
-        [id, tenantId, branchId, b.kind, b.patient_id, slot.starts_at, slot.ends_at, tests, b.notes?.trim() || null,
+           assigned_to, order_id, created_by, booking_request_id, version, origin_node_id, created_at, updated_at)
+         values ($1,$2,$3,$4,$5,$6,$7,'booked',$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,1,$19,now(),now())`,
+        [id, tenantId, branchId, b.kind, b.patient_id, slot.starts_at, slot.ends_at, tests, b.notes?.trim() || null, opts.source,
           b.kind === 'home' ? JSON.stringify(b.home!.address) : null, b.home?.lat ?? null, b.home?.lng ?? null, charge, b.home?.assigned_to ?? null,
-          orderId, userId, this.changes.nodeId],
+          orderId, userId, opts.bookingRequestId ?? null, this.changes.nodeId],
       );
       await emitOwned(tx, this.changes, APPOINTMENT, id, 'appointment.created', { baseVersion: null, transition: { action: 'book' } });
       await this.audit.record(tx, {
         tenantId, userId, branchId, action: 'appointment.book', recordType: 'appointment', recordId: id,
-        after: { kind: b.kind, starts_at: slot.starts_at, tests, order_id: orderId, assigned_to: b.home?.assigned_to ?? null },
+        after: { kind: b.kind, starts_at: slot.starts_at, tests, order_id: orderId, assigned_to: b.home?.assigned_to ?? null, source: opts.source },
       });
+      await this.requestMessages(tx, tenantId, branchId, id, b.patient_id, slot.starts_at, tests, cat.doc);
       return this.view(tx, id);
-    });
+    }
+  }
+
+  /**
+   * APT-004: a confirmation now, and reminders before the visit (24 h and 2 h by
+   * default, `appointment_reminder_hours` in tenant settings) with the
+   * preparation the booked tests need.
+   */
+  private async requestMessages(tx: Tx, tenantId: string, branchId: string, id: string, patientId: string, startsAt: string, tests: string[], doc: CatalogDoc) {
+    const codes = new Set(tests.flatMap((c) => doc.profiles.find((p) => p.code === c)?.tests ?? [c]));
+    const preparation = [...new Set(doc.tests.filter((t) => codes.has(t.code)).map((t) => t.instructions).filter(Boolean))].join(' ');
+    const settings = (await tx.query('select settings from tenant limit 1')).rows[0]?.settings ?? {};
+    const hours: number[] = Array.isArray(settings.appointment_reminder_hours) ? settings.appointment_reminder_hours.map(Number) : [24, 2];
+    const base = { tenantId, branchId, patientId, appointmentId: id, payload: { preparation } };
+    await this.notifications.request(tx, { ...base, event: 'appointment_booked' });
+    for (const h of hours.filter((x) => Number.isFinite(x) && x > 0)) {
+      const at = Date.parse(startsAt) - h * 3600_000;
+      if (at > Date.now()) await this.notifications.request(tx, { ...base, event: 'appointment_reminder', sendAfter: new Date(at), payload: { preparation, hours_before: h } });
+    }
+  }
+
+  /**
+   * Visits booked in the portal reach this node as requests; here they are booked
+   * against the real capacity. A request that cannot be booked becomes a
+   * cancelled appointment with the reason, so the patient sees the answer.
+   */
+  async processBookingRequests(tenantId: string, branchId: string): Promise<number> {
+    const pending = await this.db.tx(tenantId, async (tx) => (await tx.query(
+      `select r.* from booking_request r where r.branch_id = $1 and not exists (select 1 from appointment a where a.booking_request_id = r.id) order by r.created_at`,
+      [branchId],
+    )).rows);
+    for (const r of pending) {
+      const b: BookingInput = { kind: 'branch', patient_id: r.patient_id, starts_at: new Date(r.starts_at).toISOString(), tests: r.tests, notes: r.notes ?? undefined };
+      try {
+        await this.db.tx(tenantId, (tx) => this.bookTx(tx, tenantId, branchId, null, b, new Date(b.starts_at), { source: 'portal', bookingRequestId: r.id }));
+      } catch (e) {
+        const reason = (e as { response?: { message?: string } }).response?.message ?? (e as Error).message;
+        await this.db.tx(tenantId, async (tx) => {
+          const id = newId();
+          await tx.query(
+            `insert into appointment (id, tenant_id, branch_id, kind, patient_id, starts_at, ends_at, status, tests, notes, source, booking_request_id,
+               version, origin_node_id, created_at, updated_at)
+             values ($1,$2,$3,'branch',$4,$5,$5::timestamptz + interval '15 minutes','booked',$6,$7,'portal',$8,1,$9,now(),now())`,
+            [id, tenantId, branchId, r.patient_id, b.starts_at, r.tests, r.notes, r.id, this.changes.nodeId],
+          );
+          await emitOwned(tx, this.changes, APPOINTMENT, id, 'appointment.created', { baseVersion: null, transition: { action: 'book' } });
+          const a = await this.lock(tx, id, branchId);
+          await this.setStatus(tx, a, 'cancelled', `Could not be booked: ${reason}`);
+          await this.appendEvent(tx, tenantId, a, 'cancel', new Date(), null, { reason }, null, 'applied', null);
+        }).catch(() => undefined);
+      }
+    }
+    return pending.length;
   }
 
   list(tenantId: string, branchId: string, f: { date: string; kind?: string; status?: string }) {

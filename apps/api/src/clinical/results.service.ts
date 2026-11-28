@@ -12,6 +12,7 @@ import { CatalogTest } from './catalog';
 import { CatalogService } from './catalog.service';
 import { ageInDays, interpretTest, ParameterResult, PatientFacts, PreviousValue, ResultValueError } from './interpret';
 import { requiredParameters } from './orders.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { ResultAction, ResultStatus } from './states';
 import { SpecimensService } from './specimens.service';
 
@@ -48,6 +49,7 @@ export class ResultsService {
     private readonly catalog: CatalogService,
     private readonly specimens: SpecimensService,
     private readonly sync: SyncWorkerService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   /**
@@ -490,6 +492,11 @@ export class ResultsService {
       [id, tenantId, ctx.order.branch_id, resultId, rows[0].current_n, `${r.value_numeric ?? r.value_text} ${r.unit ?? ''}`.trim(), r.flag, this.changes.nodeId],
     );
     await emitOwned(tx, this.changes, CRITICAL, id, 'critical_result.created', { baseVersion: null, transition: { action: 'open' } });
+    const o = (await tx.query('select order_no, patient_snapshot from lab_order where id = $1', [ctx.order.id])).rows[0];
+    await this.notifications.request(tx, {
+      tenantId, branchId: ctx.order.branch_id, event: 'critical_result', orderId: ctx.order.id, criticalId: id,
+      payload: { order_no: o?.order_no, mrn: o?.patient_snapshot?.mrn, test_name: r.name ?? r.code, value: `${r.value_numeric ?? r.value_text} ${r.unit ?? ''}`.trim(), flag: r.flag },
+    });
     return id;
   }
 
