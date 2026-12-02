@@ -28,6 +28,7 @@ import {
   IsObject,
   IsOptional,
   IsString,
+  IsISO8601,
   IsUUID,
   Length,
   MaxLength,
@@ -56,6 +57,13 @@ class PublishDto {
   @IsString() @Length(3, 500) notes: string;
 }
 
+class CatalogImportDto {
+  @IsString() @Length(1, 200) filename: string;
+  @IsString() base64: string;
+  @IsIn(['merge', 'replace']) mode: 'merge' | 'replace';
+  @IsOptional() @IsBoolean() dry_run?: boolean;
+}
+
 @Controller('catalog')
 export class CatalogController {
   constructor(private readonly catalog: CatalogService) {}
@@ -79,6 +87,28 @@ export class CatalogController {
   @RequirePermission('catalog:manage')
   saveDraft(@Auth() a: AuthContext, @Headers('if-match') ifMatch: string | undefined, @Body() doc: CatalogDoc) {
     return this.catalog.saveDraft(a.tenantId, a.userId, doc, requireIfMatch(ifMatch));
+  }
+
+  /** CAT-009: tests from Excel or CSV into the draft (dry_run first to see what would change). */
+  @Post('import')
+  @OnlyIn('cloud')
+  @RequirePermission('catalog:manage')
+  @HttpCode(200)
+  importFile(@Auth() a: AuthContext, @Headers('if-match') ifMatch: string | undefined, @Body() dto: CatalogImportDto) {
+    return this.catalog.importFile(a.tenantId, a.userId, dto, dto.mode, dto.dry_run !== false, ifMatch ? requireIfMatch(ifMatch) : undefined);
+  }
+
+  /** The catalog as a spreadsheet: source = draft | current | starter, format = xlsx | csv. */
+  @Get('export')
+  @RequirePermission('catalog:read')
+  async exportFile(@Auth() a: AuthContext, @Query('source') source: string | undefined, @Query('format') format: string | undefined, @Res() res: Response) {
+    const src = source === 'starter' || source === 'draft' ? source : 'current';
+    const fmt = format === 'csv' ? 'csv' : 'xlsx';
+    const file = await this.catalog.exportFile(a.tenantId, src, fmt);
+    res.setHeader('Content-Type', fmt === 'csv' ? 'text/csv; charset=utf-8' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${src === 'starter' ? 'starter-catalog' : `test-catalog-${src}`}.${fmt}"`);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.end(file);
   }
 
   /** Publishing changes how results are interpreted, so it needs re-auth. */
@@ -105,6 +135,8 @@ class ConsentDto {
 }
 
 class PatientDto {
+  /** Chosen by a workstation that registered the patient while the branch server was unreachable (SYN-041): a repeat is the same patient. */
+  @IsOptional() @IsUUID() id?: string;
   @IsString() @Length(1, 100) given_name: string;
   @IsOptional() @IsString() @MaxLength(100) family_name?: string;
   @IsIn(['M', 'F', 'U']) sex: 'M' | 'F' | 'U';
@@ -154,8 +186,8 @@ export class PatientsController {
   @OnlyIn('node')
   @RequirePermission('patient:create')
   register(@Auth() a: AuthContext, @Body() dto: PatientDto) {
-    const { confirm_not_duplicate, ...input } = dto;
-    return this.patients.register(a.tenantId, a.userId, input, confirm_not_duplicate === true);
+    const { confirm_not_duplicate, id, ...input } = dto;
+    return this.patients.register(a.tenantId, a.userId, input, confirm_not_duplicate === true, id);
   }
 
   @Patch(':id')
@@ -272,6 +304,11 @@ class ScanDto {
   @IsString() @Length(4, 40) accession: string;
 }
 
+class CollectDto extends ScanDto {
+  /** When the tube was really drawn, if that was earlier (recorded on a workstation in Degraded mode, SYN-041). */
+  @IsOptional() @IsISO8601() collected_at?: string;
+}
+
 class RejectSpecimenDto {
   @IsIn([...REJECTION_REASONS]) reason: RejectionReason;
   @IsOptional() @IsString() @MaxLength(300) note?: string;
@@ -281,6 +318,14 @@ class RejectSpecimenDto {
 @Controller('specimens')
 export class SpecimensController {
   constructor(private readonly specimens: SpecimensService) {}
+
+  /** Tubes waiting to be drawn: workstations keep a copy so collection works in Degraded mode (SYN-041). */
+  @Get('to-collect')
+  @OnlyIn('node')
+  @RequirePermission('specimen:collect')
+  toCollect(@Auth() a: AuthContext) {
+    return this.specimens.toCollect(a.tenantId);
+  }
 
   @Get('by-accession/:accession')
   @RequirePermission('specimen:read')
@@ -292,8 +337,8 @@ export class SpecimensController {
   @OnlyIn('node')
   @RequirePermission('specimen:collect')
   @HttpCode(200)
-  collect(@Auth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() dto: ScanDto) {
-    return this.specimens.collect(a.tenantId, a.userId, id, dto.accession);
+  collect(@Auth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() dto: CollectDto) {
+    return this.specimens.collect(a.tenantId, a.userId, id, dto.accession, dto.collected_at);
   }
 
   @Post('receive')
@@ -425,14 +470,14 @@ export class ReportsController {
 
   @Get('versions/:id/pdf')
   @RequirePermission('report:read')
-  async pdf(@Auth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Res() res: Response) {
+  async pdf(@Auth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Query('variant') variant: string | undefined, @Res() res: Response) {
     const branch = await this.db.tx(a.tenantId, async (tx) => {
       const { rows } = await tx.query('select r.branch_id from report_version v join report r on r.id = v.report_id where v.id = $1', [id]);
       return rows[0]?.branch_id as string | undefined;
     });
     if (!branch) throw new NotFoundException();
     if (!a.allows('report:read', branch)) throw new ForbiddenException({ code: 'permission_denied', message: 'Missing permission report:read for this branch' });
-    const { pdf, n, status } = await this.reports.pdfOf(a.tenantId, id);
+    const { pdf, n, status } = await this.reports.pdfOf(a.tenantId, id, variant === 'plain' ? 'plain' : 'letterhead');
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `inline; filename="report-v${n}-${status}.pdf"`);
     res.setHeader('Cache-Control', 'private, no-store');

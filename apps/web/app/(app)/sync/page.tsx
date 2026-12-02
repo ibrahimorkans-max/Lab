@@ -5,6 +5,60 @@ import { Alert, Dialog, Empty, Loading, useAction, useLoad } from '@/components/
 import { api } from '@/lib/api';
 import { relative, time } from '@/lib/format';
 import { useSession } from '@/lib/session';
+import { currentUserId, send } from '@/lib/api';
+import { discard, outbox, OutboxItem, replay, retry, workstation } from '@/lib/workstation';
+
+const KIND: Record<string, string> = { patient: 'Registration', collect: 'Collection', results: 'Result entry' };
+
+/** SYN-041: captures kept on this workstation while the branch server was unreachable. */
+function ThisComputer() {
+  const [items, setItems] = useState<OutboxItem[]>([]);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    const load = async () => setItems(await outbox());
+    void load();
+    const off = workstation.subscribe(() => void load());
+    return () => { off(); };
+  }, []);
+  if (!items.length) return null;
+  const me = currentUserId();
+  const sendNow = async () => {
+    setBusy(true);
+    if (me) await replay(send, me);
+    setBusy(false);
+  };
+  return (
+    <div className="card flush" id="this-computer" style={{ marginBottom: 14 }}>
+      <div className="card-head">
+        <h2>On this computer, not saved to server ({items.length})</h2>
+        <button className="small primary" disabled={busy} onClick={sendNow}>Send now</button>
+      </div>
+      <table className="data">
+        <thead><tr><th>Captured</th><th>What</th><th>Status</th><th /></tr></thead>
+        <tbody>
+          {items.map((i) => (
+            <tr key={i.id}>
+              <td className="nowrap">{time(i.created_at)}</td>
+              <td>{KIND[i.kind] ?? i.kind}<div className="small muted">{i.label}</div></td>
+              <td>
+                {i.state === 'pending' ? <span className="badge danger">Not saved to server</span> : <span className="badge warn">Refused by the server</span>}
+                {i.user !== me && <div className="small muted">Waits for the person who captured it to sign in</div>}
+                {i.error && <div className="small">{i.error}</div>}
+              </td>
+              <td className="right nowrap">
+                {i.state === 'failed' && i.code === 'possible_duplicate' && (
+                  <button className="small" onClick={() => retry(i.id, { ...(i.body as object), confirm_not_duplicate: true })}>Register anyway</button>
+                )}
+                {i.state === 'failed' && i.code !== 'possible_duplicate' && <button className="small" onClick={() => retry(i.id)}>Send again</button>}
+                <button className="small ghost" onClick={() => window.confirm(`Discard "${i.label}"? It was never saved to the server and will be lost.`) && discard(i.id)}>Discard</button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
 
 interface Status {
   mode: 'node' | 'cloud';
@@ -103,6 +157,7 @@ export default function SyncCenter() {
         {me.mode === 'node' && details && <button className="primary" disabled={action.busy} onClick={syncNow}>{action.busy ? 'Syncing…' : 'Sync now'}</button>}
       </div>
       <Alert>{status.error ?? action.error}</Alert>
+      <ThisComputer />
       {!s ? (
         <Loading />
       ) : (

@@ -5,6 +5,8 @@ import { DbService, Tx } from '../db/db.service';
 import { ReferenceService } from '../sync/reference';
 import { CatalogDoc, CatalogSnapshot, validateCatalog } from './catalog';
 import { SEED_CATALOG } from './seed-catalog';
+import { buildCatalog, catalogCsv, catalogWorkbook, readUpload } from './catalog-import';
+import { seedCatalog, starterCatalog } from './starter-catalog';
 
 @Injectable()
 export class CatalogService {
@@ -19,8 +21,8 @@ export class CatalogService {
 
   /** Signup: starts the tenant with the starter catalog as draft and as version 1. */
   async seed(tx: Tx, tenantId: string, userId: string): Promise<void> {
-    await tx.query('insert into catalog_draft (tenant_id, doc, updated_by) values ($1, $2, $3)', [tenantId, JSON.stringify(SEED_CATALOG), userId]);
-    await this.insertVersion(tx, tenantId, userId, SEED_CATALOG, 'Starter catalog. Verify every reference interval before clinical use.');
+    await tx.query('insert into catalog_draft (tenant_id, doc, updated_by) values ($1, $2, $3)', [tenantId, JSON.stringify(seedCatalog()), userId]);
+    await this.insertVersion(tx, tenantId, userId, seedCatalog(), 'Starter catalog. Verify every reference interval before clinical use.');
   }
 
   async current(tenantId: string, tx?: Tx): Promise<CatalogSnapshot> {
@@ -61,6 +63,57 @@ export class CatalogService {
       if (!rows[0]) throw new ConflictException({ code: 'version_conflict', message: 'The draft was changed by someone else' });
       return { ...rows[0], errors: validateCatalog(doc) };
     });
+  }
+
+  /**
+   * CAT-009: a spreadsheet of tests (Excel or CSV) merged into the draft, or
+   * replacing it. A dry run only reports what would change and every problem;
+   * nothing is saved while any row or catalog rule fails.
+   */
+  importFile(tenantId: string, userId: string, file: { filename: string; base64: string }, mode: 'merge' | 'replace', dryRun: boolean, ifVersion?: number) {
+    const data = Buffer.from(file.base64, 'base64');
+    if (!data.length || data.length > 4 * 1024 * 1024) throw new BadRequestException({ code: 'file_too_large', message: 'The file must be 4 MB or smaller' });
+    return this.db.tx(tenantId, async (tx) => {
+      const draft = (await tx.query('select doc, version from catalog_draft where tenant_id = $1 for update', [tenantId])).rows[0];
+      if (!draft) throw new NotFoundException();
+      let parsed;
+      try {
+        parsed = await readUpload(file.filename, data);
+      } catch {
+        throw new BadRequestException({ code: 'unreadable_file', message: 'The file could not be read. Save it as .xlsx or .csv (UTF-8).' });
+      }
+      if (!parsed.tests.length) throw new BadRequestException({ code: 'no_rows', message: 'The file has no test rows (sheet "Tests", or the first sheet)' });
+      const result = buildCatalog(draft.doc, parsed.tests, parsed.panels, mode);
+      const out = { mode, summary: result.summary, problems: result.problems.slice(0, 200), problem_count: result.problems.length, catalog_errors: result.catalog_errors.slice(0, 200), draft_version: draft.version };
+      if (dryRun) return { ...out, saved: false };
+      if (result.problems.length || result.catalog_errors.length) {
+        throw new BadRequestException({ code: 'import_invalid', message: 'Fix the problems in the file first; nothing was saved', ...out });
+      }
+      if (ifVersion !== undefined && ifVersion !== draft.version) throw new ConflictException({ code: 'version_conflict', message: 'The draft was changed by someone else; reload it' });
+      const { rows } = await tx.query(
+        'update catalog_draft set doc = $2, version = version + 1, updated_at = now(), updated_by = $3 where tenant_id = $1 returning version',
+        [tenantId, JSON.stringify(result.doc), userId],
+      );
+      await this.audit.record(tx, {
+        tenantId, userId, action: 'catalog.import', recordType: 'catalog_draft', recordId: null,
+        after: { filename: file.filename, mode, ...result.summary },
+      });
+      return { ...out, saved: true, draft_version: rows[0].version };
+    });
+  }
+
+  /** The draft, the published catalog, or the starter catalog, as a spreadsheet to edit and import. */
+  async exportFile(tenantId: string, source: 'draft' | 'current' | 'starter', format: 'xlsx' | 'csv') {
+    let doc: CatalogDoc;
+    if (source === 'starter') {
+      const cur = await this.current(tenantId);
+      doc = starterCatalog(cur.doc.currency);
+    } else if (source === 'current') {
+      doc = (await this.current(tenantId)).doc;
+    } else {
+      doc = (await this.getDraft(tenantId)).doc;
+    }
+    return format === 'csv' ? Buffer.from(catalogCsv(doc), 'utf8') : await catalogWorkbook(doc, source === 'starter' ? 'Starter catalog: verify every reference interval and price before use' : 'Test catalog');
   }
 
   /** Freezes the draft as the next catalog version and sends it to every node. */

@@ -86,9 +86,17 @@ export class PatientsService {
    * Registers a patient (works offline). Likely duplicates stop the save with a
    * 409 listing them; the receptionist can confirm it is a different person.
    */
-  register(tenantId: string, userId: string, input: PatientInput, confirmNotDuplicate: boolean) {
+  register(tenantId: string, userId: string, input: PatientInput, confirmNotDuplicate: boolean, clientId?: string) {
     const branchId = this.nodeBranch();
     return this.db.tx(tenantId, async (tx) => {
+      // A registration replayed from a workstation's Degraded-mode outbox is answered with the patient it already created.
+      if (clientId) {
+        const done = await this.read(tx, clientId);
+        if (done) {
+          if (done.branch_id !== branchId) throw new ConflictException({ code: 'id_in_use', message: 'That id belongs to another record' });
+          return { ...done, replayed: true };
+        }
+      }
       if (!confirmNotDuplicate) {
         const candidates = await findDuplicates(tx, input);
         if (candidates.length) {
@@ -97,7 +105,7 @@ export class PatientsService {
       }
       const branchCode = await this.branchCode(tx, branchId);
       const mrn = formatMrn(branchCode, await nextNumber(tx, tenantId, 'mrn'));
-      const id = newId();
+      const id = clientId ?? newId();
       const now = new Date().toISOString();
       const consents = (input.consents ?? []).map((c) => ({ ...c, captured_by: userId, captured_at: now }));
       await tx.query(

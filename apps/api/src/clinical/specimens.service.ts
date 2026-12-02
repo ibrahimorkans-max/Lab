@@ -24,6 +24,20 @@ export class SpecimensService {
     private readonly patients: PatientsService,
   ) {}
 
+  toCollect(tenantId: string) {
+    return this.db.tx(tenantId, async (tx) => {
+      const { rows } = await tx.query(
+        `select ${COLUMNS},
+                (select json_agg(json_build_object('id', i.id, 'test_code', i.test_code, 'test_name', i.test_name, 'cancelled', i.cancelled))
+                   from specimen_item si join order_item i on i.id = si.order_item_id where si.specimen_id = s.id) as tests
+           from specimen s join lab_order o on o.id = s.order_id
+          where s.status = 'to_collect' and o.status = 'active' and s.created_at > now() - interval '7 days'
+          order by s.created_at desc limit 500`,
+      );
+      return { items: rows };
+    });
+  }
+
   byAccession(tenantId: string, accession: string) {
     return this.db.tx(tenantId, async (tx) => {
       const s = await this.find(tx, 'accession_no', accession.trim().toUpperCase());
@@ -33,14 +47,26 @@ export class SpecimensService {
   }
 
   /** SPC-004: the collector scans the tube; the scan must match the specimen being collected. */
-  collect(tenantId: string, userId: string, id: string, scannedAccession: string) {
-    return this.db.tx(tenantId, (tx) => this.collectTx(tx, tenantId, userId, id, scannedAccession));
+  collect(tenantId: string, userId: string, id: string, scannedAccession: string, collectedAt?: string) {
+    let at = new Date();
+    if (collectedAt) {
+      at = new Date(collectedAt);
+      // A workstation's queued collection keeps its time, within the 72 hours a node may work offline.
+      if (Number.isNaN(at.getTime()) || at.getTime() > Date.now() + 5 * 60_000 || at.getTime() < Date.now() - 72 * 3600_000) {
+        throw new BadRequestException({ code: 'invalid_time', message: 'The collection time must be within the last 72 hours' });
+      }
+    }
+    return this.db.tx(tenantId, (tx) => this.collectTx(tx, tenantId, userId, id, scannedAccession, at));
   }
 
   /** Inside a caller's transaction; a home collection keeps the time it happened at the patient's home. */
   async collectTx(tx: Tx, tenantId: string, userId: string, id: string, scannedAccession: string, at: Date = new Date()) {
     const s = await this.find(tx, 'id', id, true);
     if (!s) throw new NotFoundException();
+    // The same scan sent twice (a replayed Degraded-mode collection) is not an error.
+    if (s.status === 'collected' && s.accession_no === scannedAccession.trim().toUpperCase() && (s as { collected_by?: string }).collected_by === userId) {
+      return this.find(tx, 'id', id);
+    }
     return this.apply(tx, tenantId, userId, s, 'collected', 'collect', async () => {
       if (s.accession_no !== scannedAccession.trim().toUpperCase()) {
         throw new ConflictException({ code: 'barcode_mismatch', message: `Scanned ${scannedAccession}, but this is ${s.accession_no}` });

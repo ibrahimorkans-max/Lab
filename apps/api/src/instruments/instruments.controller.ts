@@ -1,12 +1,18 @@
-import { Body, Controller, Get, Headers, HttpCode, Inject, Param, ParseUUIDPipe, Patch, Post, Query, Res } from '@nestjs/common';
+import { Body, Controller, Get, Headers, HttpCode, Inject, Param, ParseUUIDPipe, Patch, Post, Query, Req, Res } from '@nestjs/common';
 import { Type } from 'class-transformer';
 import { ArrayMaxSize, ArrayMinSize, IsArray, IsIn, IsNumber, IsOptional, IsString, IsUUID, Length, Matches, MaxLength, ValidateNested } from 'class-validator';
-import { Response } from 'express';
+import { Request, Response } from 'express';
 import { Auth, AuthContext, OnlyIn, Public, RequirePermission, RequireReauth } from '../auth/auth.decorators';
 import { APP_CONFIG, AppConfig } from '../config/config';
 import { requireIfMatch } from '../common/if-match';
 import { IncomingMessage, InstrumentsService, Mapping } from './instruments.service';
 import { MODEL_PRESETS } from './profiles';
+
+class EnrollDto {
+  @IsString() @Length(40, 200) code: string;
+  @IsString() @Length(100, 8000) csr_pem: string;
+  @IsOptional() @IsString() @MaxLength(120) hostname?: string;
+}
 
 class MappingDto implements Mapping {
   @IsString() @Length(1, 40) instrument_code: string;
@@ -76,29 +82,37 @@ export class InstrumentsController {
     return this.config.nodeIdentity!.branch_id;
   }
 
-  // ---- called by the Device Agent (its own credential, not a user session)
+  // ---- called by the Device Agent over the agent port, with its client certificate (INS-001)
+
+  /** The one call an agent makes before it has a certificate: the one-time code buys one for its own key. */
+  @Public()
+  @Post('instruments/agents/enroll')
+  @HttpCode(200)
+  enroll(@Req() req: Request, @Body() dto: EnrollDto) {
+    return this.instruments.enroll(req, this.config.nodeIdentity!.tenant_id, dto.code, dto.csr_pem, dto.hostname);
+  }
 
   @Public()
   @Post('instruments/messages')
   @HttpCode(200)
-  async message(@Headers('authorization') auth: string | undefined, @Body() dto: MessageDto) {
-    const agent = await this.instruments.authenticate(auth);
+  async message(@Req() req: Request, @Body() dto: MessageDto) {
+    const agent = await this.instruments.authenticate(req);
     return this.instruments.receive(agent, dto);
   }
 
   @Public()
   @Post('instruments/print-jobs/claim')
   @HttpCode(200)
-  async claim(@Headers('authorization') auth: string | undefined, @Body() dto: ClaimDto) {
-    const agent = await this.instruments.authenticate(auth);
+  async claim(@Req() req: Request, @Body() dto: ClaimDto) {
+    const agent = await this.instruments.authenticate(req);
     return this.instruments.claimJobs(agent, dto.printers ?? []);
   }
 
   @Public()
   @Post('instruments/print-jobs/:id/done')
   @HttpCode(204)
-  async done(@Headers('authorization') auth: string | undefined, @Param('id', ParseUUIDPipe) id: string, @Body() dto: JobDoneDto) {
-    const agent = await this.instruments.authenticate(auth);
+  async done(@Req() req: Request, @Param('id', ParseUUIDPipe) id: string, @Body() dto: JobDoneDto) {
+    const agent = await this.instruments.authenticate(req);
     await this.instruments.finishJob(agent, id, dto.error ?? null);
   }
 
@@ -156,12 +170,19 @@ export class InstrumentsController {
     return this.instruments.listAgents(a.tenantId).then((items) => ({ items }));
   }
 
-  /** Returns the agent's token once; it goes into the agent's configuration file. */
+  /** Returns a one-time enrolment code (24 h) for the agent's `enroll` command. */
   @Post('instruments/agents')
   @RequirePermission('device:manage')
   @RequireReauth()
   createAgent(@Auth() a: AuthContext, @Body() dto: AgentDto) {
     return this.instruments.createAgent(a.tenantId, a.userId, this.branch, dto.name);
+  }
+
+  @Post('instruments/agents/:id/enrollment')
+  @RequirePermission('device:manage')
+  @RequireReauth()
+  reenroll(@Auth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.instruments.reenrollAgent(a.tenantId, a.userId, id);
   }
 
   @Post('instruments/agents/:id/revoke')

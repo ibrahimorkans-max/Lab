@@ -1,4 +1,9 @@
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { INestApplication } from '@nestjs/common';
+import { AgentCa } from '../src/instruments/agent-ca';
+import { startAgentGateway } from '../src/instruments/agent-gateway';
 import { Client } from 'pg';
 import { createApp } from '../src/bootstrap';
 import { migrate } from '../src/db/migrator';
@@ -44,16 +49,28 @@ export interface NodeHandle {
   worker: SyncWorkerService;
   identity: NodeIdentity;
   databaseUrl: string;
+  /** The agent gateway's port, when started. */
+  agentPort?: number;
+  agentCa?: AgentCa;
 }
 
 /** Starts a Branch Node app on its own database. */
-export async function startNode(identity: NodeIdentity, databaseUrl: string): Promise<NodeHandle> {
+export async function startNode(identity: NodeIdentity, databaseUrl: string, opts: { agentGateway?: boolean } = {}): Promise<NodeHandle> {
   const app = await createApp(
     { ...testConfig(), databaseUrl, deploymentMode: 'node', nodeId: identity.node_id, nodeIdentity: identity, syncIntervalMs: 0 },
     { quiet: true },
   );
   await app.listen(0, '127.0.0.1');
-  return { app, worker: app.get(SyncWorkerService), identity, databaseUrl };
+  // The Device Agents' mutual-TLS port, with a CA of its own in a temporary folder.
+  const gateway = opts.agentGateway ? await startAgentGateway(app, { port: 0, host: '127.0.0.1', dir: mkdtempSync(join(tmpdir(), 'agent-ca-')) }) : undefined;
+  // Nest wraps the app in a proxy, so its close() cannot be patched: follow its HTTP server instead.
+  if (gateway) {
+    app.getHttpServer().once('close', () => {
+      gateway.server.closeAllConnections();
+      gateway.server.close();
+    });
+  }
+  return { app, worker: app.get(SyncWorkerService), identity, databaseUrl, agentPort: gateway?.port, agentCa: gateway?.ca };
 }
 
 /** Logs in on a node (against its replicated users) and returns an access token. */

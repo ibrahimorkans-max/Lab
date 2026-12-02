@@ -1,0 +1,23 @@
+# systemd unit for the LIMS Device Agent on Linux.
+#   sudo install -m 755 lims-agent-linux-amd64 /usr/local/bin/lims-agent
+#   sudo useradd --system --home /var/lib/lims-agent --groups dialout lims-agent
+#   sudo -u lims-agent lims-agent enroll -node https://<branch server>:8443 -data /var/lib/lims-agent -code <code>
+#   sudo install -m 644 lims-agent.service /etc/systemd/system/ && sudo systemctl enable --now lims-agent
+[Unit]
+Description=LIMS Device Agent (analyzers and label printers)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=lims-agent
+ExecStart=/usr/local/bin/lims-agent run -config /etc/lims-agent/agent.json
+Restart=always
+RestartSec=5
+# The spool is the only thing written; keep everything else read-only.
+ProtectSystem=strict
+ReadWritePaths=/var/lib/lims-agent
+PrivateTmp=true
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

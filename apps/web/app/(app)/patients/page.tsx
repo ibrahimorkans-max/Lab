@@ -4,8 +4,10 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { FormEvent, useEffect, useState } from 'react';
 import { Alert, Dialog, Empty, useAction } from '@/components/ui';
-import { api, ApiError } from '@/lib/api';
+import { api, ApiError, isQueued, Queued } from '@/lib/api';
 import { ageFrom, patientName, sexLabel } from '@/lib/format';
+import { NotSaved } from '@/components/Degraded';
+import { uuidv7 } from '@/lib/workstation';
 import { useSession } from '@/lib/session';
 
 interface PatientRow {
@@ -125,8 +127,12 @@ function RegisterDialog({ initialName, onClose, onCreated }: { initialName: stri
   const set = (k: keyof typeof f) => (e: { target: { value: string; checked?: boolean; type?: string } }) =>
     setF({ ...f, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value });
 
+  // One id per registration attempt, so a capture replayed from Degraded mode cannot create the patient twice.
+  const [clientId] = useState(() => uuidv7());
+  const [savedLocally, setSavedLocally] = useState(false);
   const save = async (confirmNotDuplicate: boolean) => {
     const body = {
+      id: clientId,
       given_name: f.given_name.trim(),
       family_name: f.family_name.trim() || undefined,
       sex: f.sex,
@@ -140,7 +146,9 @@ function RegisterDialog({ initialName, onClose, onCreated }: { initialName: stri
     };
     const created = await run(async () => {
       try {
-        return await api<{ id: string }>('/patients', { body });
+        return await api<{ id: string } | Queued>('/patients', {
+          body, offline: { kind: 'patient', label: `Registration of ${[body.given_name, body.family_name].filter(Boolean).join(' ')}`, ref: clientId },
+        });
       } catch (e) {
         if (e instanceof ApiError && e.code === 'possible_duplicate') {
           setCandidates(e.problem.candidates as Candidate[]);
@@ -149,8 +157,21 @@ function RegisterDialog({ initialName, onClose, onCreated }: { initialName: stri
         throw e;
       }
     });
-    if (created) onCreated(created.id);
+    if (isQueued(created)) setSavedLocally(true);
+    else if (created) onCreated(created.id);
   };
+
+  if (savedLocally) {
+    return (
+      <Dialog title="Saved on this computer" onClose={onClose}>
+        <div className="body">
+          <Alert kind="warn">The branch server cannot be reached. {f.given_name} is registered on this computer and is sent, with a duplicate check, as soon as the server is back. <NotSaved refId={clientId} /></Alert>
+          <p className="small muted">Collect the samples as usual; create the order once the server is reachable.</p>
+        </div>
+        <footer><button className="primary" onClick={onClose}>Done</button></footer>
+      </Dialog>
+    );
+  }
 
   if (candidates) {
     return (

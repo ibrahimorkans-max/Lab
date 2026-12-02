@@ -26,7 +26,7 @@ Built so far:
 | --- | --- |
 | `apps/api` | NestJS API. The same build runs in the cloud and on each Branch Node (`DEPLOYMENT_MODE=cloud\|node`). |
 | `apps/api/migrations` | Ordered SQL migrations, applied by `src/db/migrator.ts`. Never edit one that has been applied anywhere that matters. |
-| `apps/agent` | Device Agent: runs on a lab PC next to the analyzers and label printers, and talks only to the Branch Node. |
+| `apps/agent` | Device Agent (Go): runs on a lab PC next to the analyzers and label printers, and talks only to its Branch Node, over mutual TLS. |
 | `apps/web` | Next.js web app, exported as static files that the API serves. Routes use query strings (`/orders/view/?id=…`). |
 | `apps/api/test` | Integration tests against a real PostgreSQL 16 (embedded locally, a service container in CI). |
 | `deploy/branch-node` | Docker Compose stack and one-command installers for a branch server. |
@@ -51,6 +51,20 @@ Then, in a third terminal, create the demo lab. It has one user per role and reg
 ```bash
 npm run db:seed
 ```
+
+Demo logins (lab code `demo`):
+
+| Username | Password | Role |
+|---|---|---|
+| `owner` | `demo-owner-pass` | Lab owner (all permissions) |
+| `reception` | `demo-staff-pass` | Receptionist |
+| `phleb` | `demo-staff-pass` | Phlebotomist (also the field app at `/field/`) |
+| `tech`, `tech2` | `demo-staff-pass` | Laboratory technicians (one enters, the other verifies) |
+| `path` | `demo-staff-pass` | Pathologist (signs reports) |
+| `cashier` | `demo-staff-pass` | Cashier / accountant |
+| `stores` | `demo-staff-pass` | Inventory manager |
+
+The patient portal is at http://localhost:3000/portal/?lab=demo: sign in with a registered patient's phone number. In development the one-time code is printed in the cloud's log when it runs with `NOTIFY_LOG_BODIES=1`.
 
 Create and migrate the branch server's own database (`lims_node`; see "Run a cloud and a node locally" below), then start the branch server:
 
@@ -204,19 +218,25 @@ Running it again later upgrades the node in place, and needs no token.
 
 ## Analyzers and label printers (M4)
 
-The **Device Agent** (`apps/agent`) runs on a PC on the lab network. It speaks ASTM E1381/E1394 and HL7 v2 (MLLP) to analyzers over TCP (as server or client), a serial port, or a watched folder. Every message is written to a disk spool (write, fsync, rename) before the analyzer gets its ACK, so nothing is lost when the branch server is down or the PC restarts. The agent sends the spool to the Branch Node in order and retries until it gets an answer.
+The **Device Agent** (`apps/agent`) is a single Go program (`lims-agent`) that runs on a PC on the lab network, as a Windows service or a systemd unit. It speaks ASTM E1381/E1394 and HL7 v2 (MLLP) to analyzers over TCP (as server or client), a serial port, or a watched folder. Every message is written to its SQLite buffer (synchronous writes) before the analyzer gets its ACK, so nothing is lost when the branch server is down or the PC restarts. It sends the buffer to the Branch Node in order and retries until it gets an answer.
 
-1. In the web app, open **Instruments**, choose **Add agent**, and copy the token. It is shown once.
-2. Add each analyzer with a code and a model preset, then map the analyzer's test codes to catalog parameters (**Test codes…**). A factor converts units where they differ.
-3. Copy `apps/agent/agent.example.json` to `agent.json`, set `node.url`, `node.token`, and the analyzers' connections (the `code` must match), then run:
+The agent talks to the branch server only over **mutual TLS** on the agent port (8443, `AGENT_TLS_PORT`). Each branch server is a small certificate authority for its own agents. An agent creates its own key, which never leaves its computer, and enrols once with a one-time code to get a certificate. The code ends with the branch server's CA fingerprint, and the agent refuses to send anything to a server that does not match it. Revoking an agent, or giving it a new code, ends its certificate at once.
 
-```powershell
-npm run build -w apps/agent
-```
+1. Build the agent (needs Go 1.23+). `npm run build -w apps/agent` builds for this machine; `npm run build:all -w apps/agent` builds `dist/lims-agent-windows-amd64.exe` and the Linux binaries.
+2. In the web app, open **Instruments**, choose **Add agent**, and copy the command it shows. It works once, for 24 hours. On the agent's PC:
 
 ```powershell
-node apps/agent/dist/main.js agent.json
+lims-agent enroll -node https://<branch server>:8443 -data C:\ProgramData\LIMS\agent -code <code>
 ```
+
+3. Add each analyzer with a code and a model preset, then map the analyzer's test codes to catalog parameters (**Test codes…**). A factor converts units where they differ.
+4. Copy `apps/agent/agent.example.json` to `agent.json`, set `node.url`, `data_dir` and the analyzers' connections (the `code` must match). Then install the service from an administrator prompt; on Linux use `apps/agent/deploy/lims-agent.service`.
+
+```powershell
+lims-agent install -config C:\ProgramData\LIMS\agent\agent.json
+```
+
+`status_addr` (loopback only) serves the agent's status as JSON at `/status`: analyzers connected, messages waiting and the last error.
 
 What happens to a result:
 
@@ -253,3 +273,50 @@ Label printers are listed in the agent configuration (ZPL over TCP 9100, or a de
 **Patient portal** (`/portal/?lab=<lab address>`, POR-001..003). A patient enters the mobile number or email on their record and gets a 6-digit code (valid 10 minutes; 3 codes per 15 minutes; 5 wrong tries end a code, 10 per hour lock the number for an hour). The answer is the same whether or not the number belongs to a patient. A session sees only the patients whose record carries that number or email; a family sharing one number sees each other's records. Patients see test status in plain words, download reports through a link with a random 128-bit token that expires (30 minutes from the portal, 7 days from a message), see bills and payments, choose which channels the lab may use and their language, and request a visit. A requested visit is copied to the branch server, which books it against the real capacity and answers; if the time was taken meanwhile, the patient sees it cancelled with the reason. Codes, sessions and links are stored only as hashes. Portal sessions and staff sessions are separate: neither token works on the other side.
 
 > Use a UTF-8 database (`initdb --encoding=UTF8`). Patient names and Urdu templates cannot be stored in a database created with a Windows code page. `npm run db:dev` creates new local clusters as UTF-8.
+
+## Administration
+
+In the cloud, **Administration** holds:
+- **Users**: create, edit, roles per branch with optional end dates, disable and enable, and a new password set by an administrator (it signs the user out everywhere).
+- **Roles**: you can give only permissions you hold.
+- **Branches**: includes **Enrol server**, which gives the one-time token for the branch server installer.
+- **Test catalog**: edit a draft (tests, parameters, reference intervals, panels, prices, categories, or the whole JSON), save it, and publish it as a new version. Existing orders keep the version they were made with. Each test has a category (Haematology, Clinical Chemistry, ...) and an optional subcategory (Liver function, Thyroid, ...).
+- **Report letterhead**: design the lab's own letterhead (see below).
+- **Lab settings**: offline authorization, discount limit, home-collection charge, reminder hours, message channels and language, critical-value phones, expiry warning.
+- **Audit log**: filter by area or record, and check that the hash chain is intact.
+
+On a branch server these pages are read-only; changes arrive with the next sync. In the cloud, the daily billing report has a branch picker.
+
+### Catalog from a spreadsheet (CAT-009)
+
+**Test catalog → Import from Excel / CSV** loads a whole catalog in one go:
+
+1. Download the **starter catalog** (87 common tests in 6 categories and 26 subcategories, 8 panels, prices), or export the current catalog to Excel or CSV.
+2. Edit it. One row per reference interval; rows with the same `test_code` belong to one test. `category` is the main group, `subcategory` the group inside it. The *Panels* sheet lists panels with their test codes. Every column header has a note, and the *How to fill* sheet explains the rest.
+3. **Check the file**: every problem is listed with its sheet and row, and nothing is saved until the file is clean.
+4. **Import into draft** (or **Import and publish**). *Add and update* keeps tests that are not in the file; *Replace* makes the file the whole catalog.
+
+A CSV has a `kind` column (`test` or `panel`) and may use commas or semicolons. API: `POST /api/v1/catalog/import` (`dry_run` defaults to true) and `GET /api/v1/catalog/export?source=draft|current|starter&format=xlsx|csv`.
+
+### Report letterhead (RPT-008)
+
+**Administration → Report letterhead** is a drag-and-drop designer for the top and bottom of every report page:
+
+- Start from a template (blank, classic, banner, logo on the left), then add text, images (logo, signature, stamp), lines and boxes. Drag to move, drag the corner to resize, arrow keys to nudge, Ctrl+Z to undo.
+- Lab details are fields such as `{{lab_name}}`, `{{branch_name}}`, `{{address}}`, `{{phone}}`, `{{email}}`, `{{page}}` and `{{pages}}`, so one design serves every branch.
+- Set the header and footer heights, the side margins and an optional watermark. **Preview PDF** renders a sample report.
+- One letterhead for the whole lab, and optionally one per branch, which takes precedence. **Use for reports** makes it active. It reaches branch servers with the next sync, and reports issued before the change keep the letterhead they were printed with.
+- **Pre-printed paper**: the lab also gets a copy with the same layout but no letterhead drawn, for paper that already has it printed. It is under **Print on letterhead paper** on the order's report.
+
+## Degraded mode (SYN-041/042)
+
+If a workstation cannot reach its branch server, the web app keeps working for **patient registration**, **specimen collection** and **result entry**. A red bar says so. Captures are kept on that computer (IndexedDB) with a red *Not saved to server* badge, and are sent in order as soon as the server answers.
+
+- A replayed registration cannot create the patient twice: the workstation chooses its id.
+- A replayed collection keeps the time the tube was drawn.
+- Result entry is replayed as entered; critical-value checks run when it reaches the server.
+- Anything the server refuses, such as a possible duplicate patient, waits under **Sync Center → On this computer** with *Register anyway*, *Send again* or *Discard*.
+
+To work in Degraded mode, a workstation keeps a copy of the catalog, the worklist with its orders, and the tubes waiting to be drawn, refreshed every two minutes while online. The app asks the browser to keep its storage, warns at 80 % of the quota and blocks new captures at 95 %. Orders, payments and reports still need the branch server.
+
+> Like the field app, the app can open while the server is down only from a secure origin: serve the branch server over HTTPS on the LAN. Over plain HTTP, a page that is already open keeps working.

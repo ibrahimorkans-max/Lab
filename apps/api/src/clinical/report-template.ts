@@ -59,7 +59,16 @@ const fmtTime = (iso: string | null) => (iso ? new Date(iso).toISOString().repla
  * The standard report layout. Flags are spelled out, not only coloured (WCAG
  * 1.4.1), and values that were not authorized never appear.
  */
-export function renderReportHtml(m: ReportModel): string {
+/** Page layout when a letterhead is used (RPT-008): room for its header and footer, and its watermark. */
+export interface ReportLayout {
+  top: number;
+  bottom: number;
+  side: number;
+  hideLabBlock: boolean;
+  watermark?: { src: string; opacity: number; width: number } | null;
+}
+
+export function renderReportHtml(m: ReportModel, layout?: ReportLayout): string {
   const watermark = m.status === 'final' ? '' : `<div class="watermark">${m.status === 'preliminary' ? 'PRELIMINARY' : 'CORRECTED'}</div>`;
   const tests = m.tests
     .map((t) => {
@@ -87,7 +96,8 @@ export function renderReportHtml(m: ReportModel): string {
     : '<div class="muted">Not yet authorized.</div>';
 
   return `<!doctype html><html><head><meta charset="utf-8"><title>Report ${esc(m.order.order_no)}</title><style>
-    @page { size: A4; margin: 18mm 14mm 22mm; }
+    @page { size: A4; margin: ${layout ? `${layout.top}mm ${layout.side}mm ${layout.bottom}mm` : '18mm 14mm 22mm'}; }
+    .lh-mark { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: -1; }
     body { font-family: "Segoe UI", Arial, sans-serif; font-size: 10.5pt; color: #111; }
     header { display: flex; justify-content: space-between; border-bottom: 2px solid #1f3a5f; padding-bottom: 6px; }
     header h1 { margin: 0; font-size: 16pt; color: #1f3a5f; } header .muted { font-size: 9pt; }
@@ -103,8 +113,8 @@ export function renderReportHtml(m: ReportModel): string {
     .status { font-weight: 700; } .change { border: 1px solid #a00000; padding: 4px 6px; margin-top: 6px; font-size: 9.5pt; }
     footer { margin-top: 18px; display: flex; justify-content: space-between; align-items: flex-end; border-top: 1px solid #ccc; padding-top: 8px; }
     .qr svg { width: 84px; height: 84px; } .signer { margin-bottom: 6px; }
-  </style></head><body>${watermark}
-  <header><div><h1>${esc(m.lab.name)}</h1><div class="muted">${esc(m.lab.branch)}${m.lab.address ? ` · ${esc(m.lab.address)}` : ''}${m.lab.phone ? ` · ${esc(m.lab.phone)}` : ''}</div></div>
+  </style></head><body>${watermark}${layout?.watermark ? `<img class="lh-mark" src="${layout.watermark.src}" style="width:${layout.watermark.width}mm;opacity:${layout.watermark.opacity}" alt="">` : ''}
+  <header><div>${layout?.hideLabBlock ? '' : `<h1>${esc(m.lab.name)}</h1><div class="muted">${esc(m.lab.branch)}${m.lab.address ? ` · ${esc(m.lab.address)}` : ''}${m.lab.phone ? ` · ${esc(m.lab.phone)}` : ''}</div>`}</div>
     <div style="text-align:right"><div class="status">${esc(m.status.toUpperCase())} REPORT</div><div class="muted">Version ${m.version_n} · ${esc(fmtTime(m.issued_at))}</div></div></header>
   ${m.change_note ? `<div class="change"><b>Correction:</b> ${esc(m.change_note)}</div>` : ''}
   <h2>Patient</h2>

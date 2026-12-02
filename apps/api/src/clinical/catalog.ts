@@ -17,7 +17,10 @@ export interface CatalogDoc {
 export interface CatalogTest {
   code: string;
   name: string;
+  /** The main category. */
   department: string;
+  /** A group within the department, e.g. Liver function under Clinical Chemistry. */
+  subcategory?: string;
   specimen_type: string;
   container: string;
   method?: string;
@@ -119,6 +122,7 @@ export function validateCatalog(doc: CatalogDoc): string[] {
     tests.add(t.code);
     if (!t.name) err(`${where} needs a name`);
     if (!departments.has(t.department)) err(`${where}: unknown department ${t.department}`);
+    if (t.subcategory !== undefined && (typeof t.subcategory !== 'string' || !t.subcategory.trim() || t.subcategory.length > 80)) err(`${where}: subcategory must be 1-80 characters`);
     if (!t.specimen_type || !t.container) err(`${where}: specimen_type and container are required`);
     if (!Number.isInteger(t.tat_minutes) || t.tat_minutes <= 0) err(`${where}: tat_minutes must be a positive integer`);
     if (t.stat_tat_minutes !== undefined && (!Number.isInteger(t.stat_tat_minutes) || t.stat_tat_minutes <= 0)) {

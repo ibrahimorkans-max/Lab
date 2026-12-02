@@ -1,5 +1,5 @@
 import { config as loadEnv } from 'dotenv';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { loadNodeIdentity, NodeIdentity } from '../sync/node-identity';
 
 loadEnv({ path: resolve(__dirname, '../../../../.env') });
@@ -25,6 +25,12 @@ export interface AppConfig {
   notifyIntervalMs?: number;
   /** Address patients use to reach the cloud (portal and report links). */
   publicUrl?: string;
+  /** Node mode: TLS port for Device Agents (mutual TLS, INS-001). 0 turns it off. */
+  agentTlsPort?: number;
+  /** Node mode: where the agent CA and the node's server certificate are kept. */
+  agentCaDir?: string;
+  /** Node mode: extra host names or addresses for the agent port's certificate. */
+  agentTlsHosts?: string[];
 }
 
 export const APP_CONFIG = Symbol('APP_CONFIG');
@@ -55,6 +61,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     chromiumPath: env.CHROMIUM_PATH || undefined,
     notifyIntervalMs: Number(env.NOTIFY_INTERVAL_MS ?? 10_000),
     publicUrl: env.PUBLIC_URL || undefined,
+    agentTlsPort: Number(env.AGENT_TLS_PORT ?? 8443),
+    agentCaDir: env.AGENT_CA_DIR || resolve(dirname(env.NODE_IDENTITY_FILE ?? defaultIdentityFile()), 'agent-ca'),
+    agentTlsHosts: (env.AGENT_TLS_HOSTS ?? '').split(',').map((h) => h.trim()).filter(Boolean),
   };
 }
 

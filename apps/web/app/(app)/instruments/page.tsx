@@ -45,16 +45,19 @@ interface Catalog {
   tests: { code: string; name: string; parameters: { code: string; name: string; type: string; unit?: string }[] }[];
 }
 
+interface AgentRow { id: string; name: string; status: string; last_seen_at: string | null; hostname: string | null; cert_not_after: string | null; enrolled: boolean; awaiting_enrollment: boolean }
+interface Enrollment { id: string; name: string; enrollment_code: string; expires_in: number; ca_fingerprint: string }
+
 /** UI-020 / INS-010: analyzers, their health, and the messages waiting for a person. */
 export default function InstrumentsPage() {
   const { can } = useSession();
   const analyzers = useLoad(() => api<{ items: Analyzer[] }>('/instruments/analyzers'), []);
   const quarantine = useLoad(() => api<{ items: Message[] }>('/instruments/messages?status=quarantined'), []);
   const manage = can('device:manage');
-  const agents = useLoad(() => (manage ? api<{ items: { id: string; name: string; status: string; last_seen_at: string | null }[] }>('/instruments/agents') : Promise.resolve({ items: [] })), []);
+  const agents = useLoad(() => (manage ? api<{ items: AgentRow[] }>('/instruments/agents') : Promise.resolve({ items: [] as AgentRow[] })), []);
   const [editing, setEditing] = useState<Analyzer | null>(null);
   const [adding, setAdding] = useState(false);
-  const [newAgent, setNewAgent] = useState<{ name: string; token: string } | null>(null);
+  const [newAgent, setNewAgent] = useState<Enrollment | null>(null);
   const [viewing, setViewing] = useState<Message | null>(null);
   const action = useAction();
 
@@ -69,15 +72,23 @@ export default function InstrumentsPage() {
   const addAgent = async () => {
     const name = window.prompt('Name for the new agent (e.g. "Haematology bench PC")');
     if (!name || name.trim().length < 2) return;
-    const r = await action.run(() => api<{ name: string; token: string }>('/instruments/agents', { body: { name: name.trim() } }));
+    const r = await action.run(() => api<Enrollment>('/instruments/agents', { body: { name: name.trim() } }));
     if (r) {
       setNewAgent(r);
       await agents.reload();
     }
   };
 
+  const reenroll = async (g: AgentRow) => {
+    if (!window.confirm(`New enrolment code for "${g.name}"? Its current certificate stops working; enrol it again on its computer.`)) return;
+    const r = await action.run(() => api<Enrollment>(`/instruments/agents/${g.id}/enrollment`, { method: 'POST' }));
+    if (r) {
+      setNewAgent(r);
+      await agents.reload();
+    }
+  };
   const revokeAgent = async (id: string, name: string) => {
-    if (!window.confirm(`Revoke "${name}"? It stops sending results until it gets a new token.`)) return;
+    if (!window.confirm(`Revoke "${name}"? Its certificate stops working at once.`)) return;
     if (await action.run(() => api(`/instruments/agents/${id}/revoke`, { method: 'POST' }).then(() => true))) await agents.reload();
   };
 
@@ -145,11 +156,24 @@ export default function InstrumentsPage() {
       {manage && (
         <div className="card flush" style={{ marginTop: 14 }}>
           <div className="card-head"><h2>Device Agents</h2><button className="small" onClick={addAgent}>Add agent</button></div>
-          {!agents.data?.items.length ? <Empty>No agents. Add one, then put its token in the agent&apos;s configuration file.</Empty> : (
+          {!agents.data?.items.length ? <Empty>No agents. Add one, then enrol it on the computer next to the analyzers.</Empty> : (
             <table className="data">
               <tbody>
                 {agents.data.items.map((g) => (
-                  <tr key={g.id}><td>{g.name}</td><td><span className={`badge ${g.status === 'active' ? 'ok' : ''}`}>{g.status}</span></td><td>Last seen {relative(g.last_seen_at)}</td><td className="right">{g.status === 'active' && <button className="small ghost" onClick={() => revokeAgent(g.id, g.name)}>Revoke</button>}</td></tr>
+                  <tr key={g.id}>
+                    <td>{g.name}{g.hostname && <div className="small muted">{g.hostname}</div>}</td>
+                    <td>
+                      {g.status !== 'active' ? <span className="badge">revoked</span>
+                        : g.enrolled ? <span className="badge ok">enrolled</span>
+                        : g.awaiting_enrollment ? <span className="badge warn">waiting for enrolment</span> : <span className="badge">code expired</span>}
+                      {g.cert_not_after && <div className="small muted">certificate until {new Date(g.cert_not_after).toLocaleDateString()}</div>}
+                    </td>
+                    <td>Last seen {relative(g.last_seen_at)}</td>
+                    <td className="right nowrap">
+                      <button className="small ghost" onClick={() => reenroll(g)}>New code</button>
+                      {g.status === 'active' && <button className="small ghost" onClick={() => revokeAgent(g.id, g.name)}>Revoke</button>}
+                    </td>
+                  </tr>
                 ))}
               </tbody>
             </table>
@@ -162,8 +186,12 @@ export default function InstrumentsPage() {
       {newAgent && (
         <Dialog title={`Agent "${newAgent.name}" created`} onClose={() => setNewAgent(null)} wide>
           <div className="body">
-            <Alert kind="warn">Copy this token into the agent&apos;s configuration file now. It is shown only once.</Alert>
-            <pre className="mono small" style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-all', background: 'var(--surface-2)', padding: 10, borderRadius: 6 }}>{newAgent.token}</pre>
+            <Alert kind="warn">This enrolment code is shown once and works once, for 24 hours. The agent creates its own key; only its certificate comes from this branch server.</Alert>
+            <p>On the computer next to the analyzers, run:</p>
+            <pre className="mono small" style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-all', background: 'var(--surface-2)', padding: 10, borderRadius: 6 }}>
+              {`lims-agent enroll -node https://${typeof location !== 'undefined' ? location.hostname : '<branch server>'}:8443 -data C:\\ProgramData\\LIMS\\agent -code ${newAgent.enrollment_code}`}
+            </pre>
+            <p className="small muted">Then list its analyzers and printers in agent.json and run <code>lims-agent install -config agent.json</code> (Windows service) or enable the systemd unit on Linux. The code ends with this server&apos;s certificate fingerprint, which the agent checks before sending anything.</p>
           </div>
           <footer><button className="primary" onClick={() => setNewAgent(null)}>Done</button></footer>
         </Dialog>

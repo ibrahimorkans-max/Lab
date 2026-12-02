@@ -1,3 +1,4 @@
+// Analyzer simulators for the tests: the analyzer side of ASTM E1381. (The Device Agent itself is the Go program in apps/agent.)
 import { EventEmitter } from 'node:events';
 
 /**

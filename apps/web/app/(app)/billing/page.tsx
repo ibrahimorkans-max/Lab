@@ -34,9 +34,15 @@ const METHODS: Record<string, string> = { cash: 'Cash', card: 'Card', bank_trans
 export default function BillingPage() {
   const { me } = useSession();
   const [date, setDate] = useState('');
+  // In the cloud the report is per branch: choose one. On a branch server it is that server's branch.
+  const branches = useLoad(() => (me.mode === 'cloud' ? api<{ items: { id: string; code: string; name: string }[] }>('/branches') : Promise.resolve({ items: [] })), []);
+  const [branchId, setBranchId] = useState('');
+  const branch = me.mode === 'cloud' ? branchId || me.branch_id || branches.data?.items[0]?.id || '' : '';
   const daily = useLoad(
-    () => api<Daily>(`/billing/daily${date ? `?date=${date}` : ''}${me.mode === 'cloud' ? `${date ? '&' : '?'}branch_id=${me.branch_id ?? ''}` : ''}`),
-    [date],
+    () => (me.mode === 'cloud' && !branch
+      ? Promise.resolve(null as unknown as Daily)
+      : api<Daily>(`/billing/daily?${new URLSearchParams({ ...(date ? { date } : {}), ...(branch ? { branch_id: branch } : {}) })}`)),
+    [date, branch],
   );
   const outstanding = useLoad(() => api<Outstanding>('/billing/outstanding'), []);
   const cur = outstanding.data?.items[0]?.currency ?? 'PKR';
@@ -49,12 +55,21 @@ export default function BillingPage() {
           <h1>Billing</h1>
           <p>Collections for the day and open balances.</p>
         </div>
+        <div className="btn-row">
+        {me.mode === 'cloud' && (
+          <label className="field">
+            Branch
+            <select value={branch} onChange={(e) => setBranchId(e.target.value)}>
+              {branches.data?.items.map((b) => <option key={b.id} value={b.id}>{b.code} · {b.name}</option>)}
+            </select>
+          </label>
+        )}
         <label className="field">
           Day
           <input type="date" value={date || d?.date || ''} onChange={(e) => setDate(e.target.value)} max={new Date().toISOString().slice(0, 10)} />
         </label>
+        </div>
       </div>
-      {me.mode === 'cloud' && <Alert kind="info">The daily report is per branch; open it on the branch server, or choose a branch here in a later release.</Alert>}
       <Alert>{daily.error}</Alert>
       {d && (
         <>

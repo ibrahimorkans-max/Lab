@@ -6,6 +6,7 @@ import { FormEvent, ReactNode, useEffect, useState } from 'react';
 import { api, logout, NetworkError } from '@/lib/api';
 import { relative } from '@/lib/format';
 import { useSession } from '@/lib/session';
+import { DegradedBar } from './Degraded';
 import { ReauthDialog } from './ReauthDialog';
 
 interface NavItem {
@@ -34,6 +35,18 @@ const NAV: { group: string; items: NavItem[] }[] = [
       { href: '/worklist/', label: 'Worklist', permission: 'result:read' },
       { href: '/signoff/', label: 'Sign-off', permission: 'result:authorize' },
       { href: '/criticals/', label: 'Critical values', permission: 'result:read' },
+    ],
+  },
+  {
+    group: 'Administration',
+    items: [
+      { href: '/admin/users/', label: 'Users', permission: 'user:read' },
+      { href: '/admin/roles/', label: 'Roles', permission: 'user:read' },
+      { href: '/admin/branches/', label: 'Branches', permission: 'branch:read' },
+      { href: '/admin/catalog/', label: 'Test catalog', permission: 'catalog:read' },
+      { href: '/admin/letterhead/', label: 'Report letterhead', permission: 'tenant:read' },
+      { href: '/admin/settings/', label: 'Lab settings', permission: 'tenant:read' },
+      { href: '/audit/', label: 'Audit log', permission: 'audit:read' },
     ],
   },
   {
@@ -113,6 +126,7 @@ export function Shell({ children }: { children: ReactNode }) {
           </form>
           <Connection />
         </header>
+        <DegradedBar />
         <main className="content">{children}</main>
       </div>
       <ReauthDialog />

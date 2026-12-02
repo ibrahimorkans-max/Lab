@@ -7,6 +7,8 @@
  * request retried. A sensitive action answered with `reauth_required` asks the user
  * for their password through the registered prompt, then retries (IAM-007).
  */
+import { cacheGet, cachePut, enqueue, isCacheable, OutboxKind, setDegraded } from './workstation';
+
 export const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? '';
 
 export interface Problem {
@@ -110,14 +112,37 @@ export interface RequestOptions {
   headers?: Record<string, string>;
   /** Return the raw Response (for PDFs). */
   raw?: boolean;
+  /**
+   * SYN-041: this capture may be kept on the workstation if the branch server
+   * cannot be reached, and sent later. The call then resolves to `{ queued: true }`.
+   */
+  offline?: { kind: OutboxKind; label: string; ref: string };
+}
+
+/** What a capture saved on this workstation (Degraded mode) resolves to. */
+export interface Queued {
+  queued: true;
+  local_id: string;
+}
+export const isQueued = (v: unknown): v is Queued => !!v && typeof v === 'object' && (v as Queued).queued === true;
+
+/** The signed-in user's id, read from the access token (for the outbox owner). */
+export function currentUserId(): string | null {
+  const t = tokens.get();
+  try {
+    return t ? (JSON.parse(atob(t.access_token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).sub as string) : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function api<T = unknown>(path: string, opts: RequestOptions = {}, attempt = 0): Promise<T> {
   const t = tokens.get();
+  const method = opts.method ?? (opts.body === undefined ? 'GET' : 'POST');
   let res: Response;
   try {
     res = await fetch(`${API_BASE}/api/v1${path}`, {
-      method: opts.method ?? (opts.body === undefined ? 'GET' : 'POST'),
+      method,
       headers: {
         ...(opts.body !== undefined ? { 'content-type': 'application/json' } : {}),
         ...(t ? { authorization: `Bearer ${t.access_token}` } : {}),
@@ -126,13 +151,26 @@ export async function api<T = unknown>(path: string, opts: RequestOptions = {}, 
       body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
     });
   } catch {
+    setDegraded(true);
+    if (method === 'GET' && isCacheable(path)) {
+      const hit = await cacheGet<T>(path);
+      if (hit) return hit.value;
+    }
+    const user = currentUserId();
+    if (opts.offline && method !== 'GET' && user) {
+      const item = await enqueue({ ...opts.offline, method, path, body: opts.body ?? null, user });
+      return { queued: true, local_id: item.id } as T;
+    }
     throw new NetworkError('The server cannot be reached. Check the network connection to the branch server.');
   }
+  setDegraded(false);
 
   if (res.ok) {
     if (opts.raw) return res as unknown as T;
     if (res.status === 204) return undefined as T;
-    return (await res.json()) as T;
+    const json = (await res.json()) as T;
+    if (method === 'GET' && isCacheable(path)) void cachePut(path, json);
+    return json;
   }
 
   const problem: Problem = await res.json().catch(() => ({ status: res.status, code: 'error', title: res.statusText }));
@@ -147,6 +185,21 @@ export async function api<T = unknown>(path: string, opts: RequestOptions = {}, 
     return api<T>(path, opts, attempt + 1);
   }
   throw new ApiError(problem);
+}
+
+/** For replaying the outbox: the raw answer, with one token refresh. Throws only when there is no connection. */
+export async function send(method: string, path: string, body: unknown): Promise<Response> {
+  const go = () => {
+    const t = tokens.get();
+    return fetch(`${API_BASE}/api/v1${path}`, {
+      method,
+      headers: { 'content-type': 'application/json', ...(t ? { authorization: `Bearer ${t.access_token}` } : {}) },
+      body: body === null || body === undefined ? undefined : JSON.stringify(body),
+    });
+  };
+  let res = await go();
+  if (res.status === 401 && (await res.clone().json().catch(() => ({}))).code === 'token_invalid' && (await refresh())) res = await go();
+  return res;
 }
 
 /** A readable message for any error thrown by `api`. */
@@ -183,8 +236,8 @@ export async function logout() {
  * PDF is fetched first. Browsers only allow a new tab opened directly by a click, so
  * callers that wait for something first pass a tab they opened at click time.
  */
-export async function openPdf(versionId: string, win: Window | null = window.open('', '_blank')) {
-  const res = await api<Response>(`/reports/versions/${versionId}/pdf`, { raw: true });
+export async function openPdf(versionId: string, win: Window | null = window.open('', '_blank'), variant: 'letterhead' | 'plain' = 'letterhead') {
+  const res = await api<Response>(`/reports/versions/${versionId}/pdf${variant === 'plain' ? '?variant=plain' : ''}`, { raw: true });
   const url = URL.createObjectURL(await res.blob());
   if (win) win.location.href = url;
   else window.location.href = url;

@@ -3,9 +3,11 @@ import { AddressInfo, createConnection, createServer, Server, Socket } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { INestApplication } from '@nestjs/common';
-import { Agent } from '../../agent/src/agent';
-import { AstmReceiver, AstmSender } from '../../agent/src/astm';
-import { MllpReceiver, wrap } from '../../agent/src/mllp';
+import { readFileSync } from 'node:fs';
+import { request as httpsRequest } from 'node:https';
+import { enrollAgent, RunningAgent, startAgent } from './go-agent';
+import { AstmReceiver, AstmSender } from './sim/astm';
+import { MllpReceiver, wrap } from './sim/mllp';
 import { api, bearer, db, Lab, PASSWORD, signupLab, startApp } from './harness';
 import { createDatabase, enrollNode, nodeLogin, NodeHandle, scalar, startNode } from './sync-harness';
 
@@ -21,8 +23,8 @@ describe('Instrument integration through the Device Agent', () => {
   let node: NodeHandle;
   let nodeDb: { appUrl: string; ownerUrl: string };
   let nodeUrl: string;
-  let agent: Agent;
-  let agentToken: string;
+  let agent: RunningAgent;
+  let agentUrl: string;
   let auServer: Server;
   let auSocket: Socket | null = null;
   let printerServer: Server;
@@ -32,6 +34,16 @@ describe('Instrument integration through the Device Agent', () => {
   const t: Record<string, string> = {};
   const n = () => api(node.app);
   const as = (u: string) => bearer(t[u]);
+
+  /** A new agent on the Instruments screen, enrolled into a fresh data folder. */
+  async function enrolledAgent(name: string): Promise<{ id: string; dir: string }> {
+    await n().post('/api/v1/auth/reauth').set(as('owner')).send({ password: PASSWORD }).expect(204);
+    const a = (await n().post('/api/v1/instruments/agents').set(as('owner')).send({ name }).expect(201)).body;
+    expect(a.enrollment_code).toMatch(/^[A-Za-z0-9_-]{32}\.[0-9a-f]{64}$/);
+    const dir = mkdtempSync(join(tmpdir(), 'agent-data-'));
+    await enrollAgent(agentUrl, a.enrollment_code, dir);
+    return { id: a.id, dir };
+  }
 
   const freePort = () => new Promise<number>((resolve) => {
     const s = createServer().listen(0, '127.0.0.1', () => {
@@ -88,15 +100,14 @@ describe('Instrument integration through the Device Agent', () => {
       await api(cloud).post('/api/v1/users').set(bearer(lab.token)).send({ username: u, display_name: u, password: 'staff-password-1', roles: [{ role_id: role(r), branch_ids: [lab.branchId] }] }).expect(201);
     }
     nodeDb = await createDatabase('instnode');
-    node = await startNode(await enrollNode(cloud, lab), nodeDb.appUrl);
+    node = await startNode(await enrollNode(cloud, lab), nodeDb.appUrl, { agentGateway: true });
+    agentUrl = `https://127.0.0.1:${node.agentPort}`;
     node.worker.useTransport(fetch);
     await node.worker.syncUntilIdle();
     nodeUrl = `http://127.0.0.1:${(node.app.getHttpServer().address() as AddressInfo).port}`;
     for (const u of ['recep', 'phleb', 'tech', 'tech2']) t[u] = await nodeLogin(node, lab.slug, u, 'staff-password-1');
     t.owner = await nodeLogin(node, lab.slug);
 
-    await n().post('/api/v1/auth/reauth').set(as('owner')).send({ password: PASSWORD }).expect(204);
-    agentToken = (await n().post('/api/v1/instruments/agents').set(as('owner')).send({ name: 'Lab bench agent' }).expect(201)).body.token;
 
     const cbc = ['WBC', 'RBC', 'HGB', 'HCT', 'PLT'].map((c) => ({ instrument_code: c, test_code: 'CBC', parameter_code: c }));
     const analyzers = [
@@ -110,9 +121,13 @@ describe('Instrument integration through the Device Agent', () => {
     for (const a of analyzers) await n().post('/api/v1/instruments/analyzers').set(as('owner')).send(a).expect(201);
 
     // The AU480 is a TCP server the agent dials; the label printer is a raw TCP 9100 printer.
-    auServer = createServer((s) => (auSocket = s));
+    auServer = createServer((s) => {
+      s.on("error", () => undefined); // the agent process may be stopped abruptly
+      auSocket = s;
+    });
     await new Promise<void>((r) => auServer.listen(0, '127.0.0.1', () => r()));
     printerServer = createServer((s) => {
+      s.on("error", () => undefined);
       const chunks: Buffer[] = [];
       s.on('data', (c) => chunks.push(c));
       s.on('end', () => printed.push(Buffer.concat(chunks).toString('utf8')));
@@ -120,9 +135,12 @@ describe('Instrument integration through the Device Agent', () => {
     await new Promise<void>((r) => printerServer.listen(0, '127.0.0.1', () => r()));
 
     for (const k of ['XN1', 'BC5000', 'C111']) ports[k] = await freePort();
-    agent = new Agent({
-      node: { url: nodeUrl, token: agentToken },
-      spool_dir: mkdtempSync(join(tmpdir(), 'agent-spool-')),
+    const bench = await enrolledAgent('Lab bench agent');
+    agent = await startAgent({
+      node: { url: agentUrl },
+      data_dir: bench.dir,
+      forward_interval_ms: 200,
+      print_interval_ms: 300,
       analyzers: [
         { code: 'XN1', protocol: 'astm', transport: { type: 'tcp-server', port: ports.XN1, host: '127.0.0.1' } },
         { code: 'BC5000', protocol: 'hl7', transport: { type: 'tcp-server', port: ports.BC5000, host: '127.0.0.1' } },
@@ -132,7 +150,6 @@ describe('Instrument integration through the Device Agent', () => {
       ],
       printers: [{ id: 'lbl-1', name: 'Reception labels', kind: 'label', type: 'tcp', host: '127.0.0.1', port: (printerServer.address() as AddressInfo).port }],
     });
-    await agent.start({ forwardIntervalMs: 200, printIntervalMs: 300 });
   }, 120_000);
 
   afterAll(async () => {
@@ -315,31 +332,57 @@ describe('Instrument integration through the Device Agent', () => {
 
     it('keeps messages on disk while the branch server is unreachable and delivers them after a restart (INS-009)', async () => {
       const { order, accession } = await specimenFor(['GLUF']);
-      const spool = mkdtempSync(join(tmpdir(), 'agent-spool2-'));
+      const { dir } = await enrolledAgent('Spool test agent');
       const port = await freePort();
-      const config = { node: { url: 'http://127.0.0.1:1', token: agentToken }, spool_dir: spool, analyzers: [{ code: 'C111', protocol: 'astm' as const, transport: { type: 'tcp-server' as const, port, host: '127.0.0.1' } }] };
-      const cut = new Agent(config);
-      await cut.start({ forwardIntervalMs: 100 });
+      const config = { data_dir: dir, forward_interval_ms: 100, analyzers: [{ code: 'C111', protocol: 'astm', transport: { type: 'tcp-server', port, host: '127.0.0.1' } }] };
+      // The branch server is unreachable: the message waits in the agent's SQLite spool.
+      const cut = await startAgent({ ...config, node: { url: 'https://127.0.0.1:1' } });
       await astmSend(port, ['H|\\^&|||c111', 'P|1', `O|1|${accession('GLUF')}||^^^401`, 'R|1|^^^401|77|mg/dL||N||F', 'L|1|N']);
-      await waitFor(async () => cut.status().queued === 1 && cut.forwarder.lastError, 'message queued while unreachable');
-      await cut.stop();
+      await waitFor(async () => { const st = await cut.status(); return st.queued === 1 && st.last_error; }, 'message queued while unreachable');
+      await cut.stop(); // on Windows an abrupt stop: the spool must survive it
 
-      const back = new Agent({ ...config, node: { url: nodeUrl, token: agentToken } });
-      await back.start({ forwardIntervalMs: 100 });
-      await waitFor(async () => back.status().queued === 0, 'spool drained');
+      const back = await startAgent({ ...config, node: { url: agentUrl } });
+      await waitFor(async () => (await back.status()).queued === 0, 'spool drained');
       await back.stop();
       const r = await waitFor(async () => ((await resultsOf(order.id, 'GLUF')).GLU ? resultsOf(order.id, 'GLUF') : null), 'delivered result');
       expect(r.GLU.value_numeric).toBe(77);
     });
 
-    it('a revoked agent is refused', async () => {
+    /** One request to the agent port, presenting the given client certificate (or none). */
+    const agentPost = (path: string, body: unknown, dir?: string) => new Promise<number>((done, fail) => {
+      const req = httpsRequest(`${agentUrl}${path}`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, rejectUnauthorized: false,
+        ...(dir ? { key: readFileSync(join(dir, 'agent.key')), cert: readFileSync(join(dir, 'agent.crt')) } : {}),
+      }, (res) => { res.resume(); done(res.statusCode!); });
+      req.once('error', fail);
+      req.end(JSON.stringify(body));
+    });
+    const probe = { message_id: '01930000-0000-7000-8000-00000000aaaa', analyzer_code: 'C111', protocol: 'astm', raw: 'H|\\^&', received_at: new Date().toISOString() };
+
+    it('agents authenticate only with a certificate from this node (INS-001)', async () => {
+      const { id, dir } = await enrolledAgent('Spare');
       const list = (await n().get('/api/v1/instruments/agents').set(as('owner')).expect(200)).body.items;
+      expect(list.find((x: { id: string }) => x.id === id)).toMatchObject({ enrolled: true, status: 'active', awaiting_enrollment: false });
+      expect(await agentPost('/api/v1/instruments/print-jobs/claim', { printers: [] }, dir)).toBe(200);
+      // No certificate, or plain HTTP with a header: refused.
+      expect(await agentPost('/api/v1/instruments/messages', probe)).toBe(401);
+      await api(node.app).post('/api/v1/instruments/messages').set('authorization', 'Agent anything').send(probe).expect(401);
+      // Re-enrolment ends the old certificate; the new code works once.
       await n().post('/api/v1/auth/reauth').set(as('owner')).send({ password: PASSWORD }).expect(204);
-      const spare = (await n().post('/api/v1/instruments/agents').set(as('owner')).send({ name: 'Spare' }).expect(201)).body;
-      await n().post(`/api/v1/instruments/agents/${spare.id}/revoke`).set(as('owner')).expect(204);
-      await api(node.app).post('/api/v1/instruments/messages').set('authorization', `Agent ${spare.token}`)
-        .send({ message_id: '01930000-0000-7000-8000-00000000aaaa', analyzer_code: 'C111', protocol: 'astm', raw: 'H|\\^&', received_at: new Date().toISOString() }).expect(401);
-      expect(list.length).toBeGreaterThan(0);
+      const again = (await n().post(`/api/v1/instruments/agents/${id}/enrollment`).set(as('owner')).expect(201)).body;
+      expect(await agentPost('/api/v1/instruments/print-jobs/claim', { printers: [] }, dir)).toBe(401);
+      const dir2 = mkdtempSync(join(tmpdir(), 'agent-data-'));
+      await enrollAgent(agentUrl, again.enrollment_code, dir2);
+      await expect(enrollAgent(agentUrl, again.enrollment_code, mkdtempSync(join(tmpdir(), 'agent-data-')))).rejects.toThrow();
+      expect(await agentPost('/api/v1/instruments/print-jobs/claim', { printers: [] }, dir2)).toBe(200);
+      // A code that pins another CA: the agent stops before sending anything.
+      const wrongPin = again.enrollment_code.replace(/\.[0-9a-f]{64}$/, '.' + '0'.repeat(64));
+      await expect(enrollAgent(agentUrl, wrongPin, mkdtempSync(join(tmpdir(), 'agent-data-')))).rejects.toThrow(/not the branch server named in the enrolment code/);
+      // Revoked: refused.
+      await n().post(`/api/v1/instruments/agents/${id}/revoke`).set(as('owner')).expect(204);
+      expect(await agentPost('/api/v1/instruments/print-jobs/claim', { printers: [] }, dir2)).toBe(401);
+      // The node keeps only the certificate's fingerprint; keys stay on the agent's computer.
+      expect(await scalar(nodeDb.ownerUrl, "select count(*) as n from agent where id = $1 and cert_fingerprint like '%:%' and secret_hash is null", [id])).toBe(1);
     });
   });
 

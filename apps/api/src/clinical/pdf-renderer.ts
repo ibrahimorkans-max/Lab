@@ -30,7 +30,8 @@ export class PdfRenderer implements OnModuleDestroy {
 
   constructor(@Inject(APP_CONFIG) private readonly config: AppConfig) {}
 
-  async render(html: string, footerLabel: string): Promise<Buffer> {
+  /** `header`/`footer` replace the page header and footer (a letterhead, RPT-008); the HTML's @page margins make room for them. */
+  async render(html: string, footerLabel: string, opts: { header?: string; footer?: string } = {}): Promise<Buffer> {
     const browser = await this.getBrowser();
     const page = await browser.newPage();
     try {
@@ -41,8 +42,8 @@ export class PdfRenderer implements OnModuleDestroy {
         printBackground: true,
         preferCSSPageSize: true,
         displayHeaderFooter: true,
-        headerTemplate: '<span></span>',
-        footerTemplate: `<div style="font-size:7.5pt;width:100%;padding:0 14mm;color:#666;display:flex;justify-content:space-between">
+        headerTemplate: opts.header ?? '<span></span>',
+        footerTemplate: opts.footer ?? `<div style="font-size:7.5pt;width:100%;padding:0 14mm;color:#666;display:flex;justify-content:space-between">
           <span>${footerLabel.replace(/[<>&]/g, '')}</span><span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span></div>`,
       });
       return Buffer.from(pdf);

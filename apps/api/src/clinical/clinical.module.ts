@@ -8,6 +8,7 @@ import {
   ResultsController,
   SpecimensController,
 } from './clinical.controllers';
+import { LetterheadsController } from './letterheads.controller';
 import { OrdersService } from './orders.service';
 import { PatientsService } from './patients.service';
 import { PdfRenderer } from './pdf-renderer';
@@ -17,7 +18,7 @@ import { SpecimensService } from './specimens.service';
 
 @Global()
 @Module({
-  controllers: [CatalogController, PatientsController, OrdersController, SpecimensController, ResultsController, ReportsController],
+  controllers: [CatalogController, PatientsController, OrdersController, SpecimensController, ResultsController, ReportsController, LetterheadsController],
   providers: [CatalogService, PatientsService, OrdersService, SpecimensService, ResultsService, ReportsService, PdfRenderer],
   exports: [CatalogService, ResultsService, OrdersService, SpecimensService, PatientsService],
 })

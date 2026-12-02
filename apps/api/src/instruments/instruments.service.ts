@@ -8,6 +8,9 @@ import { DbService, Tx } from '../db/db.service';
 import { astmOrderReply, InstrumentResult, ParsedMessage, parseMessage, ParseError } from './parse';
 import { AnalyzerProfile, presetFor } from './profiles';
 import { labelZpl } from './zpl';
+import { AgentCa, CsrError, signAgentCsr } from './agent-ca';
+import type { Request } from 'express';
+import type { TLSSocket } from 'node:tls';
 
 export interface AuthedAgent {
   id: string;
@@ -46,33 +49,107 @@ export class InstrumentsService {
     private readonly audit: AuditService,
   ) {}
 
+  private ca: AgentCa | null = null;
+
   // ------------------------------------------------------------------ agents
 
-  /** `Authorization: Agent <tenant_id>.<agent_id>.<secret>` */
-  async authenticate(header: string | undefined): Promise<AuthedAgent> {
-    const m = /^Agent ([^.]+)\.([^.]+)\.([A-Za-z0-9_-]{43})$/.exec(header ?? '');
-    if (!m || !isUuid(m[1]) || !isUuid(m[2])) throw agentUnauthorized();
-    const [, tenantId, agentId, secret] = m;
-    const row = await this.db.tx(tenantId, async (tx) => {
-      const { rows } = await tx.query(`update agent set last_seen_at = now() where id = $1 and status = 'active' returning branch_id, secret_hash`, [agentId]);
-      return rows[0];
-    });
-    if (!row || !timingSafeEqual(sha256Buf(secret), row.secret_hash)) throw agentUnauthorized();
-    return { id: agentId, tenantId, branchId: row.branch_id };
+  /** Set by the agent gateway when the node starts its TLS listener for agents. */
+  useCa(ca: AgentCa) {
+    this.ca = ca;
   }
 
+  /**
+   * INS-001: an agent is whoever presents a client certificate, verified against
+   * this node's CA, whose fingerprint belongs to an active agent. Requests over
+   * plain HTTP, or with any other certificate, are refused.
+   */
+  async authenticate(req: Request): Promise<AuthedAgent> {
+    const socket = req.socket as TLSSocket;
+    if (!socket.encrypted || !socket.authorized) throw agentUnauthorized();
+    const fp = socket.getPeerCertificate()?.fingerprint256;
+    if (!fp) throw agentUnauthorized();
+    const hit = (await this.db.pool.query('select * from app_agent_by_fingerprint($1)', [fp])).rows[0];
+    if (!hit) throw agentUnauthorized();
+    const row = await this.db.tx(hit.tenant_id, async (tx) => (await tx.query(
+      `update agent set last_seen_at = now() where id = $1 and status = 'active' and cert_fingerprint = $2 and cert_not_after > now() returning branch_id`, [hit.id, fp],
+    )).rows[0]);
+    if (!row) throw agentUnauthorized();
+    return { id: hit.id, tenantId: hit.tenant_id, branchId: row.branch_id };
+  }
+
+  /** A new agent and its one-time enrolment code (valid 24 hours), which also pins this node's CA. */
   createAgent(tenantId: string, userId: string, branchId: string, name: string) {
+    const ca = this.requireCa();
     const id = newId();
-    const secret = randomBytes(32).toString('base64url');
+    const secret = randomBytes(24).toString('base64url');
     return this.db.tx(tenantId, async (tx) => {
-      await tx.query('insert into agent (id, tenant_id, branch_id, name, secret_hash, created_by) values ($1,$2,$3,$4,$5,$6)', [id, tenantId, branchId, name, sha256Buf(secret), userId]);
+      await tx.query(
+        `insert into agent (id, tenant_id, branch_id, name, enrollment_hash, enrollment_expires_at, created_by) values ($1,$2,$3,$4,$5,now() + interval '24 hours',$6)`,
+        [id, tenantId, branchId, name, sha256Buf(secret), userId],
+      );
       await this.audit.record(tx, { tenantId, userId, branchId, action: 'agent.create', recordType: 'agent', recordId: id, after: { name } });
-      return { id, name, token: `${tenantId}.${id}.${secret}` };
+      return { id, name, enrollment_code: `${secret}.${ca.fingerprint}`, expires_in: 24 * 3600, ca_fingerprint: ca.fingerprint };
+    });
+  }
+
+  /** A new code for an existing agent (a new PC, or a certificate about to expire); its current certificate stops working. */
+  reenrollAgent(tenantId: string, userId: string, id: string) {
+    const ca = this.requireCa();
+    const secret = randomBytes(24).toString('base64url');
+    return this.db.tx(tenantId, async (tx) => {
+      const { rows } = await tx.query(
+        `update agent set enrollment_hash = $2, enrollment_expires_at = now() + interval '24 hours', cert_fingerprint = null, cert_serial = null,
+                cert_not_after = null, status = 'active' where id = $1 returning name, branch_id`,
+        [id, sha256Buf(secret)],
+      );
+      if (!rows[0]) throw new NotFoundException();
+      await this.audit.record(tx, { tenantId, userId, branchId: rows[0].branch_id, action: 'agent.reenroll', recordType: 'agent', recordId: id });
+      return { id, name: rows[0].name, enrollment_code: `${secret}.${ca.fingerprint}`, expires_in: 24 * 3600, ca_fingerprint: ca.fingerprint };
+    });
+  }
+
+  /**
+   * Called by the agent over TLS, before it has a certificate. The code is used
+   * once; the agent's key never leaves its computer (only the request is sent).
+   */
+  async enroll(req: Request, tenantId: string, code: string, csrPem: string, hostname?: string) {
+    const ca = this.requireCa();
+    if (!(req.socket as TLSSocket).encrypted) throw new BadRequestException({ code: 'tls_required', message: 'Enrol over the agent port (HTTPS)' });
+    const m = /^([A-Za-z0-9_-]{32})\.([0-9a-f]{64})$/.exec(code ?? '');
+    if (!m || m[2] !== ca.fingerprint) throw agentUnauthorized();
+    return this.db.tx(tenantId, async (tx) => {
+      const a = (await tx.query(
+        `select id, branch_id from agent where enrollment_hash = $1 and enrollment_expires_at > now() and status = 'active' for update`, [sha256Buf(m[1])],
+      )).rows[0];
+      if (!a) throw agentUnauthorized();
+      let signed;
+      try {
+        signed = signAgentCsr(ca, csrPem, a.id, tenantId);
+      } catch (e) {
+        if (e instanceof CsrError) throw new BadRequestException({ code: 'invalid_csr', message: e.message });
+        throw e;
+      }
+      await tx.query(
+        `update agent set enrollment_hash = null, enrollment_expires_at = null, cert_fingerprint = $2, cert_serial = $3, cert_not_after = $4, hostname = $5,
+                last_seen_at = now() where id = $1`,
+        [a.id, signed.fingerprint, signed.serial, signed.notAfter.toISOString(), hostname?.slice(0, 120) ?? null],
+      );
+      await this.audit.record(tx, { tenantId, userId: null, branchId: a.branch_id, action: 'agent.enroll', recordType: 'agent', recordId: a.id, after: { hostname, cert_serial: signed.serial } });
+      return { agent_id: a.id, certificate_pem: signed.certPem, ca_pem: ca.certPem, not_after: signed.notAfter.toISOString() };
     });
   }
 
   listAgents(tenantId: string) {
-    return this.db.tx(tenantId, async (tx) => (await tx.query('select id, name, status, last_seen_at, created_at from agent order by created_at')).rows);
+    return this.db.tx(tenantId, async (tx) => (await tx.query(
+      `select id, name, status, last_seen_at, created_at, hostname, cert_not_after, (cert_fingerprint is not null) as enrolled,
+              (enrollment_hash is not null and enrollment_expires_at > now()) as awaiting_enrollment
+         from agent order by created_at`,
+    )).rows);
+  }
+
+  private requireCa(): AgentCa {
+    if (!this.ca) throw new ConflictException({ code: 'agent_port_disabled', message: 'The agent port is not running on this branch server (AGENT_TLS_PORT)' });
+    return this.ca;
   }
 
   revokeAgent(tenantId: string, userId: string, id: string) {

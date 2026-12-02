@@ -1,17 +1,21 @@
 import {
   BadRequestException,
   Body,
+  ConflictException,
   Controller,
   Delete,
   ForbiddenException,
   Get,
+  Headers,
   HttpCode,
   NotFoundException,
   Param,
   ParseUUIDPipe,
+  Patch,
   Post,
 } from '@nestjs/common';
 import { Type } from 'class-transformer';
+import { requireIfMatch } from '../common/if-match';
 import {
   ArrayMinSize,
   IsArray,
@@ -55,6 +59,18 @@ class CreateUserDto {
 }
 
 class ReasonDto {
+  @IsString() @Length(3, 500) reason: string;
+}
+
+class UpdateUserDto {
+  @IsOptional() @IsString() @Length(2, 120) display_name?: string;
+  /** An empty string clears it. */
+  @IsOptional() @ValidateIf((d: UpdateUserDto) => d.email !== '') @IsEmail() email?: string;
+  @IsOptional() @IsString() @MaxLength(120) qualification?: string;
+}
+
+class PasswordResetDto {
+  @IsString() @MinLength(MIN_PASSWORD_LENGTH) @MaxLength(200) password: string;
   @IsString() @Length(3, 500) reason: string;
 }
 
@@ -167,6 +183,66 @@ export class UsersController {
       await this.audit.record(tx, {
         tenantId: a.tenantId, userId: a.userId, action: 'user.disable', recordType: 'app_user', recordId: id, reason: dto.reason,
       });
+      await this.reference.publish(tx, a.tenantId, 'app_user', id);
+    });
+  }
+
+  @Patch(':id')
+  @OnlyIn('cloud')
+  @RequirePermission('user:manage')
+  update(@Auth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Headers('if-match') ifMatch: string | undefined, @Body() dto: UpdateUserDto) {
+    const version = requireIfMatch(ifMatch);
+    return this.db.tx(a.tenantId, async (tx) => {
+      const before = (await tx.query(`select ${USER_COLUMNS} from app_user where id = $1 for update`, [id])).rows[0];
+      if (!before) throw new NotFoundException();
+      if (before.version !== version) throw new ConflictException({ code: 'version_conflict', message: 'Someone else changed this user; reload it' });
+      const { rows } = await tx.query(
+        `update app_user set display_name = coalesce($2, display_name), email = case when $3::boolean then $4 else email end,
+                qualification = case when $5::boolean then $6 else qualification end, version = version + 1
+          where id = $1 returning ${USER_COLUMNS}`,
+        [id, dto.display_name ?? null, dto.email !== undefined, dto.email || null, dto.qualification !== undefined, dto.qualification || null],
+      );
+      await this.audit.record(tx, { tenantId: a.tenantId, userId: a.userId, action: 'user.update', recordType: 'app_user', recordId: id, before, after: rows[0] });
+      await this.reference.publish(tx, a.tenantId, 'app_user', id);
+      return rows[0];
+    });
+  }
+
+  @Post(':id/enable')
+  @OnlyIn('cloud')
+  @RequirePermission('user:manage')
+  @RequireReauth()
+  @HttpCode(204)
+  async enable(@Auth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() dto: ReasonDto) {
+    await this.db.tx(a.tenantId, async (tx) => {
+      const { rowCount } = await tx.query(
+        `update app_user set status = 'active', failed_login_count = 0, locked_until = null, version = version + 1 where id = $1`, [id],
+      );
+      if (!rowCount) throw new NotFoundException();
+      await this.audit.record(tx, { tenantId: a.tenantId, userId: a.userId, action: 'user.enable', recordType: 'app_user', recordId: id, reason: dto.reason });
+      await this.reference.publish(tx, a.tenantId, 'app_user', id);
+    });
+  }
+
+  /**
+   * An administrator sets a new password, e.g. when someone forgot theirs. It ends
+   * that user's sessions everywhere; tell them the new password in person.
+   */
+  @Post(':id/password')
+  @OnlyIn('cloud')
+  @RequirePermission('user:manage')
+  @RequireReauth()
+  @HttpCode(204)
+  async resetPassword(@Auth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() dto: PasswordResetDto) {
+    if (id === a.userId) throw new BadRequestException({ code: 'use_own_change', message: 'Change your own password from your profile' });
+    const hash = await hashPassword(dto.password);
+    await this.db.tx(a.tenantId, async (tx) => {
+      const { rowCount } = await tx.query(
+        `update app_user set password_hash = $2, failed_login_count = 0, locked_until = null, version = version + 1 where id = $1`, [id, hash],
+      );
+      if (!rowCount) throw new NotFoundException();
+      await tx.query(`update auth_session set revoked_at = now(), revoke_reason = 'password_reset' where user_id = $1 and revoked_at is null`, [id]);
+      await this.audit.record(tx, { tenantId: a.tenantId, userId: a.userId, action: 'user.password_reset', recordType: 'app_user', recordId: id, reason: dto.reason });
       await this.reference.publish(tx, a.tenantId, 'app_user', id);
     });
   }

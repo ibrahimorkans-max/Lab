@@ -4,7 +4,8 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { FormEvent, KeyboardEvent, useEffect, useMemo, useState } from 'react';
 import { Alert, Flag, Loading, Status, useAction, useLoad } from '@/components/ui';
-import { api } from '@/lib/api';
+import { NotSaved } from '@/components/Degraded';
+import { api, isQueued, Queued } from '@/lib/api';
 import { ageFrom, intervalText, PatientSnapshot, patientName, sexLabel } from '@/lib/format';
 import { useSession } from '@/lib/session';
 
@@ -95,8 +96,16 @@ export default function ResultsPage() {
     const res = await action.run(() =>
       amending
         ? api(`/order-items/${item.id}/amend`, { body: { values: payload, reason } })
-        : api<{ critical_result_ids: string[] }>(`/order-items/${item.id}/results`, { body: { values: payload } }),
+        : api<{ critical_result_ids: string[] } | Queued>(`/order-items/${item.id}/results`, {
+          body: { values: payload },
+          // Degraded mode: entry (not amendment) may wait on this computer; critical checks run when it reaches the server.
+          offline: { kind: 'results', label: `Results for ${item.test_name}`, ref: item.id },
+        }),
     );
+    if (isQueued(res)) {
+      setMessage('Saved on this computer only. It is sent, and checked for critical values, when the branch server is back.');
+      return;
+    }
     if (res) {
       const criticals = (res as { critical_result_ids?: string[] }).critical_result_ids ?? [];
       setMessage(criticals.length ? `Saved. ${criticals.length} critical value(s): notify the clinician and record it under Critical values.` : 'Saved.');
@@ -140,7 +149,7 @@ export default function ResultsPage() {
           <h1><span className="mono">{item.test_code}</span> {item.test_name}</h1>
           <p>
             {patientName(snap)} · {sexLabel(snap.sex)} · {ageFrom(snap.birth_date)}{order.clinical.pregnant ? ' · pregnant' : ''} ·{' '}
-            <Link href={`/orders/view/?id=${order.id}`} className="mono">{order.order_no}</Link> · <Status value={item.status} />
+            <Link href={`/orders/view/?id=${order.id}`} className="mono">{order.order_no}</Link> · <Status value={item.status} /> <NotSaved refId={item.id} />
           </p>
         </div>
         {others.length > 0 && (

@@ -50,7 +50,7 @@ interface OrderView {
 }
 
 interface ReportInfo {
-  versions: { id: string; n: number; status: string; issued_at: string; change_note: string | null; issued_offline: boolean; pdf_size: number }[];
+  versions: { id: string; n: number; status: string; issued_at: string; change_note: string | null; issued_offline: boolean; pdf_size: number; has_plain_copy?: boolean }[];
 }
 
 const REJECT_REASONS = ['hemolyzed', 'clotted', 'insufficient', 'unlabeled', 'mislabeled', 'wrong_container', 'leaked', 'other'];
@@ -201,7 +201,7 @@ export default function OrderPage() {
                     <td>Version {v.n}</td>
                     <td><Status value={v.status} />{v.issued_offline && <span className="badge" style={{ marginLeft: 4 }}>Issued offline</span>}</td>
                     <td>{time(v.issued_at)}{v.change_note && <div className="small muted">{v.change_note}</div>}</td>
-                    <td className="right"><button className="small" onClick={() => action.run(() => openPdf(v.id))}>Open PDF</button></td>
+                    <td className="right nowrap"><button className="small" onClick={() => action.run(() => openPdf(v.id))}>Open PDF</button>{v.has_plain_copy && <button className="small ghost" title="The same report without the letterhead, for paper that already has it" onClick={() => action.run(() => openPdf(v.id, window.open('', '_blank'), 'plain'))}>Print on letterhead paper</button>}</td>
                   </tr>
                 ))}
               </tbody>

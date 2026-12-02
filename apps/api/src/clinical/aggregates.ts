@@ -112,10 +112,10 @@ export const REPORT: OwnedSpec = {
     table: 'report_version',
     parentKey: 'report_id',
     key: ['id'],
-    columns: ['id', 'tenant_id', 'report_id', 'n', 'status', 'template_version', 'pdf_sha256', 'content_sha256', 'pdf_size', 'pdf', 'result_refs', 'change_note',
+    columns: ['id', 'tenant_id', 'report_id', 'n', 'status', 'template_version', 'pdf_sha256', 'content_sha256', 'pdf_size', 'pdf', 'pdf_plain', 'result_refs', 'change_note',
       'issued_by', 'issued_at', 'issued_offline'],
     json: ['result_refs'],
-    bytea: ['pdf'],
+    bytea: ['pdf', 'pdf_plain'],
   }],
   validate: (prev, next) => {
     if (prev && Number(next.current_n) !== Number(prev.current_n) + 1) return 'Report versions must be issued in order';

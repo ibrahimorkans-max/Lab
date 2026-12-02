@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { FormEvent, useRef, useState } from 'react';
 import { Alert, Status, useAction } from '@/components/ui';
-import { api } from '@/lib/api';
+import { api, isQueued, NetworkError } from '@/lib/api';
 import { ageFrom, PatientSnapshot, patientName, sexLabel } from '@/lib/format';
 
 interface Specimen {
@@ -31,14 +31,29 @@ export default function CollectPage() {
   const find = async (e: FormEvent) => {
     e.preventDefault();
     setDone(null);
-    const s = await lookup.run(() => api<Specimen>(`/specimens/by-accession/${encodeURIComponent(scan.trim())}`));
+    const code = scan.trim().toUpperCase();
+    const s = await lookup.run(async () => {
+      try {
+        return await api<Specimen>(`/specimens/by-accession/${encodeURIComponent(code)}`);
+      } catch (e) {
+        // Degraded mode: find the tube in this computer's copy of the tubes waiting to be drawn.
+        if (!(e instanceof NetworkError)) throw e;
+        const list = await api<{ items: Specimen[] }>('/specimens/to-collect').catch(() => null);
+        const hit = list?.items.find((x) => x.accession_no === code);
+        if (!hit) throw new Error('The branch server is unreachable and this tube is not in the copy kept on this computer.');
+        return hit;
+      }
+    });
     setSpecimen(s ?? null);
   };
   const confirm = async () => {
     if (!specimen) return;
-    const ok = await collect.run(() => api(`/specimens/${specimen.id}/collect`, { body: { accession: specimen.accession_no } }));
+    const ok = await collect.run(() => api(`/specimens/${specimen.id}/collect`, {
+      body: { accession: specimen.accession_no, collected_at: new Date().toISOString() },
+      offline: { kind: 'collect', label: `Collection of ${specimen.accession_no}`, ref: specimen.id },
+    }));
     if (ok !== undefined) {
-      setDone(`${specimen.accession_no} collected for ${patientName(specimen.patient_snapshot)}.`);
+      setDone(`${specimen.accession_no} collected for ${patientName(specimen.patient_snapshot)}${isQueued(ok) ? ' — saved on this computer, not saved to server yet' : ''}.`);
       setSpecimen(null);
       setScan('');
       input.current?.focus();

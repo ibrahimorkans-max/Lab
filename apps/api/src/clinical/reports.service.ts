@@ -13,6 +13,7 @@ import { REPORT } from './aggregates';
 import { OrdersService, OrderView } from './orders.service';
 import { PdfRenderer } from './pdf-renderer';
 import { fixed, renderReportHtml, ReportModel, ReportTest, TEMPLATE_VERSION } from './report-template';
+import { LetterheadDesign, letterheadPages, LetterheadVars } from './letterhead';
 import { CatalogService } from './catalog.service';
 import { NotificationsService } from '../notifications/notifications.service';
 
@@ -70,7 +71,23 @@ export class ReportsService {
       const issuedAt = new Date().toISOString();
       const verifyUrl = `${this.publicBase()}/api/v1/reports/verify/${versionId}?h=${contentSha.slice(0, 16)}`;
       const model = await this.model(tx, view, content, status, n, issuedAt, note, verifyUrl);
-      const pdf = await this.pdf.render(renderReportHtml(model), `${view.order_no} · ${view.patient_snapshot.mrn} · v${n}`);
+      const label = `${view.order_no} · ${view.patient_snapshot.mrn} · v${n}`;
+      // RPT-008: the branch's letterhead, else the lab's; with pre-printed paper, a second copy without it.
+      const lh = await this.letterheadFor(tx, view.branch_id);
+      let pdf: Buffer;
+      let pdfPlain: Buffer | null = null;
+      if (lh) {
+        const vars = await this.letterheadVars(tx, view.branch_id);
+        const page = letterheadPages(lh.design, vars, label);
+        pdf = await this.pdf.render(renderReportHtml(model, page.layout), label, page);
+        if (lh.preprinted_paper) {
+          const plain = letterheadPages(lh.design, vars, label, true);
+          pdfPlain = await this.pdf.render(renderReportHtml(model, plain.layout), label, plain);
+        }
+      } else {
+        pdf = await this.pdf.render(renderReportHtml(model), label);
+      }
+      const templateVersion = lh ? `${TEMPLATE_VERSION}+letterhead:${lh.id}:v${lh.version}` : TEMPLATE_VERSION;
 
       if (existing) {
         await tx.query('update report set status = $2, current_n = $3, version = version + 1, updated_at = now() where id = $1', [reportId, status, n]);
@@ -83,10 +100,10 @@ export class ReportsService {
       }
       await tx.query(
         `insert into report_version (id, tenant_id, report_id, n, status, template_version, pdf_sha256, content_sha256, pdf_size, pdf, result_refs,
-           change_note, issued_by, issued_at, issued_offline)
-         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
-        [versionId, tenantId, reportId, n, status, TEMPLATE_VERSION, sha256(pdf), contentSha, pdf.length, pdf, JSON.stringify(content.results),
-          note, userId, issuedAt, this.config.deploymentMode === 'node' && !this.sync.online],
+           change_note, issued_by, issued_at, issued_offline, pdf_plain)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+        [versionId, tenantId, reportId, n, status, templateVersion, sha256(pdf), contentSha, pdf.length, pdf, JSON.stringify(content.results),
+          note, userId, issuedAt, this.config.deploymentMode === 'node' && !this.sync.online, pdfPlain],
       );
       await emitOwned(tx, this.changes, REPORT, reportId, existing ? 'report.updated' : 'report.created', {
         baseVersion: existing?.version ?? null,
@@ -113,7 +130,8 @@ export class ReportsService {
       const r = (await tx.query('select id, order_id, status, current_n, version from report where order_id = $1', [orderId])).rows[0];
       if (!r) throw new NotFoundException({ code: 'no_report', message: 'No report has been issued for this order' });
       const versions = await tx.query(
-        `select id, n, status, template_version, pdf_sha256, content_sha256, pdf_size, change_note, issued_by, issued_at, issued_offline
+        `select id, n, status, template_version, pdf_sha256, content_sha256, pdf_size, change_note, issued_by, issued_at, issued_offline,
+                (pdf_plain is not null) as has_plain_copy
            from report_version where report_id = $1 order by n desc`,
         [r.id],
       );
@@ -122,11 +140,13 @@ export class ReportsService {
   }
 
   /** The stored PDF bytes of a version; reprints never re-render (RPT-004). */
-  pdfOf(tenantId: string, versionId: string) {
+  /** `plain`: the copy for pre-printed letterhead paper, when the lab keeps one. */
+  pdfOf(tenantId: string, versionId: string, variant: 'letterhead' | 'plain' = 'letterhead') {
     return this.db.tx(tenantId, async (tx) => {
-      const { rows } = await tx.query('select pdf, n, status from report_version where id = $1', [versionId]);
+      const { rows } = await tx.query('select pdf, pdf_plain, n, status from report_version where id = $1', [versionId]);
       if (!rows[0]) throw new NotFoundException();
-      return rows[0] as { pdf: Buffer; n: number; status: string };
+      if (variant === 'plain' && !rows[0].pdf_plain) throw new NotFoundException({ code: 'no_plain_copy', message: 'This report has no copy for pre-printed paper' });
+      return { pdf: (variant === 'plain' ? rows[0].pdf_plain : rows[0].pdf) as Buffer, n: rows[0].n as number, status: rows[0].status as string };
     });
   }
 
@@ -167,6 +187,23 @@ export class ReportsService {
       );
     const pending = view.items.filter((i) => !i.cancelled && i.status !== 'authorized' && i.status !== 'reported').map((i) => i.test_code);
     return { order_no: view.order_no, patient: view.patient_snapshot, results, pending };
+  }
+
+  /** The active letterhead for a branch: its own, or the lab's general one. */
+  async letterheadFor(tx: Tx, branchId: string): Promise<{ id: string; version: number; design: LetterheadDesign; preprinted_paper: boolean } | null> {
+    const { rows } = await tx.query(
+      `select id, version, design, preprinted_paper from letterhead where active and (branch_id = $1 or branch_id is null) order by (branch_id is null) limit 1`, [branchId],
+    );
+    return rows[0] ?? null;
+  }
+
+  async letterheadVars(tx: Tx, branchId: string): Promise<LetterheadVars> {
+    const b = (await tx.query(
+      `select t.name as lab, b.name as branch, b.phone, b.address, (select email from app_user where tenant_id = t.id and email is not null order by created_at limit 1) as email
+         from branch b join tenant t on t.id = b.tenant_id where b.id = $1`, [branchId],
+    )).rows[0] ?? {};
+    const addr = b.address && typeof b.address === 'object' ? [b.address.line1, b.address.city].filter(Boolean).join(', ') : (b.address ?? '');
+    return { lab_name: b.lab ?? '', branch_name: b.branch ?? '', address: addr, phone: b.phone ?? '', email: b.email ?? '' };
   }
 
   private async model(

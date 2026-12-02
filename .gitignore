@@ -5,3 +5,4 @@ coverage/
 .env
 *.log
 .test-db.json
+.tools/
